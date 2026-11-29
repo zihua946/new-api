@@ -24,8 +24,9 @@ import { useAuthStore } from '@/stores/auth-store'
 
 export const Route = createFileRoute('/_authenticated/mcp/')({
   beforeLoad: () => {
-    if (!hasPermission(useAuthStore.getState().auth.user, 'mcp', 'read'))
+    if (!hasPermission(useAuthStore.getState().auth.user, 'mcp', 'read')) {
       throw redirect({ to: '/403' })
+    }
   },
   component: () => <MCPPage admin />,
 })

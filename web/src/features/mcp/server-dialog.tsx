@@ -383,9 +383,7 @@ export function ImportDialog(
             onChange={setJson}
             disabled={props.pending}
             ariaLabel={t('MCP JSON configuration')}
-            placeholder={
-              '{"mcpServers":{"example":{"type":"streamable-http","url":"https://example.com/mcp"}}}'
-            }
+            placeholder='{"mcpServers":{"example":{"type":"streamable-http","url":"https://example.com/mcp"}}}'
           />
           {json && !valid && (
             <FieldDescription role='alert'>

@@ -105,8 +105,9 @@ export function MCPPage(props: { admin: boolean }) {
       setImporting(false)
       setRemoving(null)
       await queryClient.invalidateQueries({ queryKey: ['mcp'] })
-      if (result.authorization_url)
+      if (result.authorization_url) {
         window.location.assign(result.authorization_url)
+      }
     },
   })
   const perform = async (input: MutationInput) => {

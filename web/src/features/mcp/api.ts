@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { api } from '@/lib/api'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 export interface MCPServer {
   id: string
@@ -47,7 +48,7 @@ export async function listServers(
     `/api/mcp/${admin ? 'servers' : 'marketplace'}`,
     { params: { page, search } }
   )
-  return response.data.data
+  return requireServerSuccess(response.data).data
 }
 
 export async function mutationDigest(body: string): Promise<string> {
@@ -70,11 +71,12 @@ export async function mutateServer(
     method,
     url: path,
     data: body,
+    singleUseAuthorization: true,
     headers: {
       'Content-Type': 'application/json',
       'X-MCP-Request': '1',
       'X-Security-Proof': proof,
     },
   })
-  return response.data.data ?? {}
+  return requireServerSuccess(response.data).data ?? {}
 }

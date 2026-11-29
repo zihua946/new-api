@@ -91,6 +91,7 @@ type upstream struct {
 	Refreshes       atomic.Int32
 	Calls           atomic.Int32
 	Expires         atomic.Int64
+	TokenFailure    atomic.Int32
 	mu              sync.Mutex
 	challenge       string
 	callback        string
@@ -149,6 +150,10 @@ func mockUpstream(t *testing.T) *upstream {
 				assert.Equal(t, callback, r.Form.Get("redirect_uri"))
 			} else {
 				up.Refreshes.Add(1)
+				if status := up.TokenFailure.Load(); status != 0 {
+					w.WriteHeader(int(status))
+					return
+				}
 				assert.Equal(t, "upstream-refresh", r.Form.Get("refresh_token"))
 				if up.refreshStarted != nil {
 					close(up.refreshStarted)
@@ -494,4 +499,35 @@ func TestMCPManagementProofRejectsChangedBodyAndReplay(t *testing.T) {
 	var count int64
 	require.NoError(t, model.DB.Model(&model.MCPServer{}).Count(&count).Error)
 	assert.EqualValues(t, 1, count)
+}
+
+func TestMCPRefreshRejectionRevokesGrantButTransientFailureAllowsRetry(t *testing.T) {
+	for _, status := range []int{400, 503} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			user, proof := fixture(t)
+			up := mockUpstream(t)
+			up.Expires.Store(1)
+			server := addServer(t, up.URL+"/mcp", "oauth")
+			complete(t, server, start(t, server, proof, up), up)
+			engine, key := gateway(t, user.Id)
+			up.TokenFailure.Store(int32(status))
+			response := invoke(engine, server.ID, key, "tools/call", "")
+			assert.EqualValues(t, 0, up.Calls.Load())
+			row, err := model.GetMCPConnection(user.Id, server.ID)
+			require.NoError(t, err)
+			if status == 400 {
+				assert.Equal(t, 403, response.Code)
+				assert.False(t, row.Enabled)
+				assert.Empty(t, row.GrantCipher)
+			} else {
+				assert.Equal(t, 503, response.Code)
+				assert.True(t, row.Enabled)
+				assert.NotEmpty(t, row.GrantCipher)
+				up.TokenFailure.Store(0)
+				up.Expires.Store(3600)
+				assert.Equal(t, 200, invoke(engine, server.ID, key, "tools/list", "").Code)
+				assert.EqualValues(t, 1, up.Calls.Load())
+			}
+		})
+	}
 }
