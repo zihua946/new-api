@@ -42,14 +42,12 @@ test('failed business responses reject both marketplace queries and mutations', 
 
 test('mutations hash the exact body and mark the proof as single-use for the shared HTTP client', async () => {
   vi.stubGlobal('crypto', webcrypto)
-  const request = vi
-    .spyOn(api, 'request')
-    .mockResolvedValue({
-      data: {
-        success: true,
-        data: { authorization_url: 'https://issuer.example/authorize' },
-      },
-    })
+  const request = vi.spyOn(api, 'request').mockResolvedValue({
+    data: {
+      success: true,
+      data: { authorization_url: 'https://issuer.example/authorize' },
+    },
+  })
   expect(await mutationDigest('{}')).toBe(
     '44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a'
   )
