@@ -381,12 +381,13 @@ export function MCPPage(props: { admin: boolean }) {
           destructive
           isLoading={pending}
           handleConfirm={() => {
-            if (removing)
+            if (removing) {
               void perform({
                 method: 'DELETE',
                 path: `/api/mcp/${props.admin ? 'servers' : 'connections'}/${removing.id}`,
                 body: JSON.stringify({ revision: removing.revision }),
               })
+            }
           }}
         />
         <SecureVerificationDialog {...verification.dialogProps} />
