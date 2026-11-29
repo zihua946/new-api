@@ -1,0 +1,123 @@
+package mcp
+
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"net/url"
+	"os"
+	"strings"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/system_setting"
+)
+
+const MaxBody = 2 << 20
+
+type Failure struct {
+	Status  int
+	Message string
+}
+
+func (e *Failure) Error() string            { return e.Message }
+func fail(status int, message string) error { return &Failure{status, message} }
+
+func Enabled() bool { return os.Getenv("MCP_ENABLED") == "true" }
+
+func PublicURL() (string, error) {
+	value := strings.TrimRight(os.Getenv("MCP_PUBLIC_BASE_URL"), "/")
+	if value == "" {
+		value = strings.TrimRight(system_setting.ServerAddress, "/")
+	}
+	u, err := endpoint(value)
+	if err != nil || u.Path != "" || u.RawQuery != "" {
+		return "", fail(503, "Configure the MCP public HTTPS origin.")
+	}
+	return value, nil
+}
+
+func AllowedOrigin(origin string) bool {
+	if origin == "" {
+		return true
+	}
+	base, err := PublicURL()
+	if err == nil && origin == base {
+		return true
+	}
+	for value := range strings.SplitSeq(os.Getenv("MCP_ALLOWED_ORIGINS"), ",") {
+		if value = strings.TrimSpace(value); value != "" && value == origin {
+			return true
+		}
+	}
+	return false
+}
+
+func encryption() (cipher.AEAD, error) {
+	key, err := base64.StdEncoding.DecodeString(os.Getenv("MCP_ENCRYPTION_KEY"))
+	if err != nil || len(key) != 32 {
+		return nil, fail(503, "Configure a stable 32-byte MCP encryption key.")
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(block)
+}
+
+func seal(value any, purpose string) (string, error) {
+	box, err := encryption()
+	if err != nil {
+		return "", err
+	}
+	data, err := common.Marshal(value)
+	if err != nil {
+		return "", err
+	}
+	// Keep ciphertext within MySQL TEXT's limit, including nonce and GCM tag.
+	if len(data) > 48000 {
+		return "", fail(413, "MCP request is too large.")
+	}
+	nonce := make([]byte, box.NonceSize())
+	if _, err = rand.Read(nonce); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(box.Seal(nonce, nonce, data, []byte(purpose))), nil
+}
+
+func open(value, purpose string, result any) error {
+	box, err := encryption()
+	if err != nil {
+		return err
+	}
+	data, err := base64.RawURLEncoding.DecodeString(value)
+	if err != nil || len(data) < box.NonceSize() {
+		return errors.New("invalid encrypted MCP credential")
+	}
+	plain, err := box.Open(nil, data[:box.NonceSize()], data[box.NonceSize():], []byte(purpose))
+	if err != nil {
+		return errors.New("invalid encrypted MCP credential")
+	}
+	return common.Unmarshal(plain, result)
+}
+
+func privateHost(host string) bool {
+	for value := range strings.SplitSeq(os.Getenv("MCP_ALLOWED_PRIVATE_HOSTS"), ",") {
+		if strings.EqualFold(strings.TrimSpace(value), host) {
+			return true
+		}
+	}
+	return false
+}
+
+func endpoint(value string) (*url.URL, error) {
+	u, err := url.Parse(value)
+	if err != nil || len(value) > 4096 || u.Hostname() == "" || u.User != nil || u.Fragment != "" || strings.ContainsAny(value, "\r\n\t ") {
+		return nil, fail(400, "Invalid MCP endpoint.")
+	}
+	if u.Scheme != "https" && !(u.Scheme == "http" && os.Getenv("MCP_ALLOW_HTTP") == "true" && privateHost(u.Hostname())) {
+		return nil, fail(400, "MCP endpoints must use HTTPS.")
+	}
+	return u, nil
+}

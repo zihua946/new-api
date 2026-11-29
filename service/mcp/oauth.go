@@ -1,0 +1,282 @@
+package mcp
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/google/uuid"
+	"golang.org/x/oauth2"
+	"golang.org/x/sync/singleflight"
+	"gorm.io/gorm"
+)
+
+const flowPurpose = "mcp_oauth"
+
+type OAuthGrant struct {
+	AccessToken  string      `json:"access_token"`
+	RefreshToken string      `json:"refresh_token"`
+	ExpiresAt    int64       `json:"expires_at"`
+	Scope        string      `json:"scope"`
+	Meta         discovery   `json:"metadata"`
+	Client       OAuthClient `json:"client"`
+}
+
+type oauthFlow struct {
+	ConnectionRevision string
+	ServerRevision     string
+	Authorization      model.AuthFlowAuthorization
+	Meta               discovery
+	Client             OAuthClient
+	Verifier           string
+	CookieHash         string
+}
+
+type ConnectResult struct {
+	URL    string `json:"authorization_url,omitempty"`
+	State  string `json:"-"`
+	Cookie string `json:"-"`
+}
+
+func CookieName(state string) string {
+	digest := sha256.Sum256([]byte(state))
+	return "mcp_oauth_" + base64.RawURLEncoding.EncodeToString(digest[:12])
+}
+
+func StartConnection(ctx context.Context, serverID string, authorization *model.AuthFlowAuthorization) (*ConnectResult, error) {
+	if _, err := encryption(); err != nil {
+		return nil, err
+	}
+	server, err := model.GetMCPServer(serverID)
+	if err != nil || !server.Enabled {
+		return nil, fail(404, "MCP server is unavailable.")
+	}
+	var meta *discovery
+	oauthRequired := server.AuthMode == "oauth"
+	if server.AuthMode == "auto" || oauthRequired {
+		meta, oauthRequired, err = discover(ctx, server)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var client *OAuthClient
+	if oauthRequired {
+		client, err = oauthClient(ctx, server, meta)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err = service.ValidateStepUpIdentity(authorization.AuthSessionIdentity); err != nil {
+		return nil, err
+	}
+	row, err := model.BeginMCPConnection(authorization.UserID, server)
+	if err != nil {
+		return nil, err
+	}
+	if !oauthRequired {
+		err = model.UpdateMCPConnection(row, map[string]any{"enabled": true})
+		return &ConnectResult{}, err
+	}
+	verifier := oauth2.GenerateVerifier()
+	cookieBytes := make([]byte, 32)
+	if _, err = rand.Read(cookieBytes); err != nil {
+		return nil, err
+	}
+	cookie := base64.RawURLEncoding.EncodeToString(cookieBytes)
+	hash := sha256.Sum256([]byte(cookie))
+	flow := oauthFlow{ConnectionRevision: row.Revision, ServerRevision: row.ServerRevision, Authorization: *authorization, Meta: *meta, Client: *client, Verifier: verifier, CookieHash: base64.RawURLEncoding.EncodeToString(hash[:])}
+	payload, err := seal(flow, "flow:"+server.ID)
+	if err != nil {
+		return nil, err
+	}
+	state, _, err := model.CreateAuthFlow(model.AuthFlowCreate{Purpose: flowPurpose, Provider: server.ID,
+		UserId: authorization.UserID, SessionId: authorization.SessionID, Payload: payload, ExpiresAt: time.Now().Add(10 * time.Minute)})
+	if err != nil {
+		return nil, err
+	}
+	callback, err := CallbackURL(server.ID)
+	if err != nil {
+		return nil, err
+	}
+	return &ConnectResult{URL: authorizeURL(meta, client, state, oauth2.S256ChallengeFromVerifier(verifier), callback), State: state, Cookie: cookie}, nil
+}
+
+func CompleteConnection(ctx context.Context, serverID, state, cookie, code, issuer, oauthError string) (int, error) {
+	if len(state) > 256 || len(code) > 8192 || cookie == "" {
+		return 0, fail(400, "MCP authorization expired or could not be verified.")
+	}
+	match := model.AuthFlowMatch{Purpose: flowPurpose, Provider: serverID}
+	stored, err := model.GetAuthFlow(state, match)
+	if err != nil {
+		return 0, fail(400, "MCP authorization expired or could not be verified.")
+	}
+	var flow oauthFlow
+	if err = open(stored.Payload, "flow:"+serverID, &flow); err != nil {
+		return 0, err
+	}
+	hash := sha256.Sum256([]byte(cookie))
+	if subtle.ConstantTimeCompare([]byte(flow.CookieHash), []byte(base64.RawURLEncoding.EncodeToString(hash[:]))) != 1 {
+		return 0, fail(400, "MCP authorization expired or could not be verified.")
+	}
+	// Consume before any network request. Failure never makes a code reusable.
+	_, err = model.ConsumeAuthFlowWithAction(state, match, func(tx *gorm.DB, _ *model.AuthFlow) error {
+		return model.ValidateAuthSessionWithTx(tx, flow.Authorization.AuthSessionIdentity)
+	})
+	if err != nil {
+		return stored.UserId, fail(400, "MCP authorization expired or could not be verified.")
+	}
+	if issuer != "" && issuer != flow.Meta.Issuer || flow.Meta.ResponseIssuer && issuer == "" {
+		return stored.UserId, fail(400, "MCP authorization issuer did not match.")
+	}
+	if oauthError != "" || code == "" {
+		return stored.UserId, fail(400, "MCP authorization was not completed.")
+	}
+	server, err := model.GetMCPServer(serverID)
+	if err != nil || !server.Enabled || server.Revision != flow.ServerRevision {
+		return stored.UserId, model.ErrMCPConflict
+	}
+	current, err := model.GetMCPConnection(stored.UserId, serverID)
+	if err != nil || current.Revision != flow.ConnectionRevision {
+		return stored.UserId, model.ErrMCPConflict
+	}
+	callback, err := CallbackURL(serverID)
+	if err != nil {
+		return stored.UserId, err
+	}
+	grant := OAuthGrant{Client: flow.Client, Meta: flow.Meta}
+	err = exchangeToken(ctx, &grant, url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {callback}, "code_verifier": {flow.Verifier}})
+	if err != nil {
+		return stored.UserId, err
+	}
+	if err = service.ValidateStepUpIdentity(flow.Authorization.AuthSessionIdentity); err != nil {
+		return stored.UserId, err
+	}
+	encrypted, err := seal(grant, "grant:"+current.ID)
+	if err != nil {
+		return stored.UserId, err
+	}
+	err = model.UpdateMCPConnection(current, map[string]any{"enabled": true, "grant_cipher": encrypted})
+	return stored.UserId, err
+}
+
+func exchangeToken(ctx context.Context, grant *OAuthGrant, values url.Values) error {
+	values.Set("client_id", grant.Client.ID)
+	values.Set("resource", grant.Meta.Resource)
+	headers := http.Header{"Content-Type": {"application/x-www-form-urlencoded"}}
+	switch grant.Client.Method {
+	case "client_secret_post":
+		values.Set("client_secret", grant.Client.Secret)
+	case "client_secret_basic":
+		credentials := url.QueryEscape(grant.Client.ID) + ":" + url.QueryEscape(grant.Client.Secret)
+		headers.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(credentials)))
+	case "none":
+	default:
+		return fail(422, "Unsupported MCP OAuth client authentication method.")
+	}
+	var token struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		TokenType    string `json:"token_type"`
+		ExpiresIn    *int64 `json:"expires_in"`
+		Scope        string `json:"scope"`
+	}
+	if err := requestJSON(ctx, http.MethodPost, grant.Meta.Token, strings.NewReader(values.Encode()), headers, &token); err != nil {
+		return err
+	}
+	if token.AccessToken == "" || len(token.AccessToken) > 32768 || len(token.RefreshToken) > 32768 || !strings.EqualFold(token.TokenType, "Bearer") || strings.ContainsAny(token.AccessToken, " \r\n\t") || token.ExpiresIn != nil && (*token.ExpiresIn <= 0 || *token.ExpiresIn > 10*365*86400) {
+		return fail(502, "Invalid MCP OAuth token response.")
+	}
+	grant.AccessToken, grant.ExpiresAt = token.AccessToken, 0
+	if token.ExpiresIn != nil {
+		grant.ExpiresAt = time.Now().Unix() + *token.ExpiresIn
+	}
+	if token.RefreshToken != "" {
+		grant.RefreshToken = token.RefreshToken
+	}
+	if token.Scope != "" {
+		grant.Scope = token.Scope
+	} else if grant.Scope == "" {
+		grant.Scope = grant.Meta.Scopes
+	}
+	return nil
+}
+
+var refreshes singleflight.Group
+
+func connectionToken(ctx context.Context, row *model.MCPUserConnection) (string, error) {
+	if row.GrantCipher == "" {
+		return "", nil
+	}
+	var grant OAuthGrant
+	if err := open(row.GrantCipher, "grant:"+row.ID, &grant); err != nil {
+		return "", err
+	}
+	if grant.AccessToken == "" {
+		return "", fail(403, "Authorize this MCP server again.")
+	}
+	if grant.ExpiresAt == 0 || grant.ExpiresAt > time.Now().Add(30*time.Second).Unix() {
+		return grant.AccessToken, nil
+	}
+	result, err, _ := refreshes.Do(row.ID+":"+row.Revision, func() (any, error) {
+		current, err := model.GetMCPConnection(row.UserID, row.ServerID)
+		if err != nil || !current.Enabled || current.Revision != row.Revision {
+			return nil, fail(403, "Authorize this MCP server again.")
+		}
+		if err = open(current.GrantCipher, "grant:"+row.ID, &grant); err != nil {
+			return nil, err
+		}
+		if grant.ExpiresAt == 0 || grant.ExpiresAt > time.Now().Add(30*time.Second).Unix() {
+			return grant.AccessToken, nil
+		}
+		if grant.RefreshToken == "" {
+			return nil, fail(403, "Authorize this MCP server again.")
+		}
+		claim := uuid.NewString()
+		write := model.DB.Model(&model.MCPUserConnection{}).Where("id = ? AND revision = ? AND grant_cipher = ? AND enabled = ?", current.ID, current.Revision, current.GrantCipher, true).
+			Where("refresh_claim = ? OR refresh_until < ?", "", time.Now().Unix()).Updates(map[string]any{"refresh_claim": claim, "refresh_until": time.Now().Add(45 * time.Second).Unix()})
+		if write.Error != nil {
+			return nil, write.Error
+		}
+		if write.RowsAffected != 1 {
+			return nil, fail(503, "MCP authorization is refreshing. Retry shortly.")
+		}
+		current.RefreshClaim = claim
+		err = exchangeToken(ctx, &grant, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {grant.RefreshToken}})
+		if err != nil {
+			updates := map[string]any{"refresh_claim": "", "refresh_until": 0}
+			var rejected *Failure
+			if errors.As(err, &rejected) && (rejected.Status == 400 || rejected.Status == 401) {
+				updates["grant_cipher"] = ""
+				updates["enabled"] = false
+			}
+			if saveErr := model.UpdateMCPConnection(current, updates); saveErr != nil {
+				return nil, saveErr
+			}
+			if updates["enabled"] == false {
+				return nil, fail(403, "Authorize this MCP server again.")
+			}
+			return nil, fail(503, "MCP upstream request failed.")
+		}
+		encrypted, err := seal(grant, "grant:"+current.ID)
+		if err != nil {
+			return nil, err
+		}
+		if err = model.UpdateMCPConnection(current, map[string]any{"grant_cipher": encrypted, "refresh_claim": "", "refresh_until": 0}); err != nil {
+			return nil, err
+		}
+		return grant.AccessToken, nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return result.(string), nil
+}

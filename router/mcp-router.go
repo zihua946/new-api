@@ -1,0 +1,49 @@
+package router
+
+import (
+	"net/http"
+
+	"github.com/QuantumNous/new-api/controller"
+	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/service/authz"
+	mcpsvc "github.com/QuantumNous/new-api/service/mcp"
+	"github.com/gin-gonic/gin"
+)
+
+func SetMCPRouter(engine *gin.Engine) {
+	gate := func(c *gin.Context) {
+		if !mcpsvc.Enabled() {
+			c.AbortWithStatus(404)
+			return
+		}
+		c.Next()
+	}
+	api := engine.Group("/api/mcp", gate, middleware.RouteTag("api"), middleware.DisableCache(), middleware.GlobalAPIRateLimit())
+	api.GET("/oauth/callback/:id", middleware.CriticalRateLimit(), controller.MCPOAuthCallback)
+	api.GET("/oauth/client/:id", controller.MCPClientMetadata)
+	session := api.Group("", middleware.UserAuth(), func(c *gin.Context) {
+		if _, ok := middleware.GetSessionAuthIdentity(c); !ok {
+			c.AbortWithStatus(http.StatusForbidden)
+			return
+		}
+		if c.Request.Method != http.MethodGet && (c.GetHeader("X-MCP-Request") != "1" || c.GetHeader("Sec-Fetch-Site") == "cross-site" || !mcpsvc.AllowedOrigin(c.GetHeader("Origin"))) {
+			c.AbortWithStatus(http.StatusForbidden)
+			return
+		}
+		c.Next()
+	})
+	session.GET("/marketplace", controller.MCPList)
+	session.POST("/connections/:id", middleware.UserCriticalRateLimit("mcp-connect"), controller.MCPConnect)
+	session.DELETE("/connections/:id", middleware.UserCriticalRateLimit("mcp-connect"), controller.MCPConnect)
+	admin := session.Group("", middleware.AdminAuth())
+	admin.GET("/servers", middleware.RequirePermission(authz.MCPRead), controller.MCPList)
+	admin.POST("/servers", middleware.RequirePermission(authz.MCPManage), controller.MCPWriteServer)
+	admin.POST("/servers/import", middleware.RequirePermission(authz.MCPManage), controller.MCPWriteServer)
+	admin.PUT("/servers/:id", middleware.RequirePermission(authz.MCPManage), controller.MCPWriteServer)
+	admin.DELETE("/servers/:id", middleware.RequirePermission(authz.MCPManage), controller.MCPWriteServer)
+	// Keep the data path outside dashboard gzip and model relay middleware.
+	proxy := engine.Group("/mcp", gate, middleware.RouteTag("mcp"), middleware.GlobalAPIRateLimit())
+	proxy.POST("/:id", mcpsvc.Gateway)
+	proxy.GET("/:id", mcpsvc.Gateway)
+	proxy.DELETE("/:id", mcpsvc.Gateway)
+}

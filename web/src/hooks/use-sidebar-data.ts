@@ -41,6 +41,7 @@ import {
 import { useTranslation } from 'react-i18next'
 
 import type { SidebarBadges, SidebarData } from '@/components/layout/types'
+import { useStatus } from '@/hooks/use-status'
 import { ROLE } from '@/lib/roles'
 
 /**
@@ -51,6 +52,7 @@ import { ROLE } from '@/lib/roles'
  */
 export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
   const { t } = useTranslation()
+  const { status } = useStatus()
 
   return {
     navGroups: [
@@ -74,6 +76,15 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
         id: 'general',
         title: t('General'),
         items: [
+          ...(status?.mcp_enabled
+            ? [
+                {
+                  title: t('MCP Marketplace'),
+                  url: '/mcp-marketplace' as const,
+                  icon: PlugZap,
+                },
+              ]
+            : []),
           {
             title: t('Overview'),
             url: '/dashboard/overview',
@@ -133,6 +144,15 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
         id: 'admin',
         title: t('Admin'),
         items: [
+          ...(status?.mcp_enabled
+            ? [
+                {
+                  title: t('MCP Management'),
+                  url: '/mcp' as const,
+                  icon: PlugZap,
+                },
+              ]
+            : []),
           {
             title: t('Channels'),
             url: '/channels',

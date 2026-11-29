@@ -248,6 +248,8 @@ var accessTokenVerificationScopes = map[string]string{
 	VerificationScopeAccessTokenUpdate:     "",
 	VerificationScopeAccessTokenRevoke:     "",
 	VerificationScopeLogin:                 "",
+	VerificationScopeMCPManage:             "",
+	VerificationScopeMCPConnect:            "",
 }
 
 // AccessTokenVerificationScope returns the token scope a PAT needs for a

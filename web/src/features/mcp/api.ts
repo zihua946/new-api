@@ -1,0 +1,80 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { api } from '@/lib/api'
+
+export interface MCPServer {
+  id: string
+  name: string
+  type: string
+  gateway_url: string
+  status: 'connected' | 'disconnected' | 'reauthorize'
+  enabled: boolean
+  url?: string
+  auth_mode?: string
+  timeout?: number
+  revision?: string
+  has_headers: boolean
+  has_client: boolean
+}
+
+export interface MCPPage {
+  items: MCPServer[]
+  total: number
+}
+
+export async function listServers(
+  admin: boolean,
+  page: number,
+  search: string
+): Promise<MCPPage> {
+  const response = await api.get(
+    `/api/mcp/${admin ? 'servers' : 'marketplace'}`,
+    { params: { page, search } }
+  )
+  return response.data.data
+}
+
+export async function mutationDigest(body: string): Promise<string> {
+  const hash = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(body)
+  )
+  return Array.from(new Uint8Array(hash), (byte) =>
+    byte.toString(16).padStart(2, '0')
+  ).join('')
+}
+
+export async function mutateServer(
+  method: 'POST' | 'PUT' | 'DELETE',
+  path: string,
+  body: string,
+  proof: string
+): Promise<{ authorization_url?: string }> {
+  const response = await api.request({
+    method,
+    url: path,
+    data: body,
+    headers: {
+      'Content-Type': 'application/json',
+      'X-MCP-Request': '1',
+      'X-Security-Proof': proof,
+    },
+  })
+  return response.data.data ?? {}
+}
