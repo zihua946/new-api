@@ -1,8 +1,11 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"time"
+
+	"github.com/QuantumNous/new-api/common"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -62,6 +65,49 @@ func UpdateMCPServer(server *MCPServer, expected string) error {
 		return ErrMCPConflict
 	}
 	return nil
+}
+
+// WithMCPClientRegistration serializes registration across replicas. Network work
+// in update must have a bounded context; no user grants are changed on failure.
+func WithMCPClientRegistration(ctx context.Context, id, revision string, update func(*MCPServer) (string, error)) (*MCPServer, error) {
+	var current MCPServer
+	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+			// Acquire SQLite's writer reservation before reading (it has no FOR UPDATE).
+			if err := tx.Model(&MCPServer{}).Where("id = ?", id).UpdateColumn("revision", gorm.Expr("revision")).Error; err != nil {
+				return err
+			}
+		}
+		if err := lockForUpdate(tx).First(&current, "id = ?", id).Error; err != nil {
+			return err
+		}
+		if current.Revision != revision || !current.Enabled {
+			return ErrMCPConflict
+		}
+		encrypted, err := update(&current)
+		if err != nil {
+			return err
+		}
+		if encrypted == current.ClientCipher {
+			return nil
+		}
+		updates := map[string]any{"client_cipher": encrypted}
+		if current.ClientCipher != "" {
+			current.Revision = uuid.NewString()
+			updates["revision"] = current.Revision
+			if err := tx.Model(&MCPUserConnection{}).Where("server_id = ?", id).Updates(map[string]any{
+				"enabled": false, "grant_cipher": "", "revision": uuid.NewString(), "refresh_claim": "", "refresh_until": 0,
+			}).Error; err != nil {
+				return err
+			}
+		}
+		if err := tx.Model(&MCPServer{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+			return err
+		}
+		current.ClientCipher = encrypted
+		return nil
+	})
+	return &current, err
 }
 
 func DeleteMCPServer(id, revision string) error {

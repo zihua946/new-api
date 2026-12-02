@@ -3945,6 +3945,7 @@
     "MCP authorization issuer did not match.": "MCP 授權簽發者不符。",
     "MCP authorization request was rejected.": "MCP 授權請求遭拒。",
     "MCP authorization was not completed.": "MCP 授權尚未完成。",
+    "MCP client management access was rejected. Ask an administrator to repair the registration.": "MCP 用戶端管理憑證遭拒，請聯絡管理員修復註冊設定。",
     "MCP client metadata requires a public HTTPS URL.": "MCP 用戶端中繼資料需要公開 HTTPS 位址。",
     "MCP configuration changed. Reload and try again.": "MCP 設定已變更，請重新整理後重試。",
     "MCP endpoints must use HTTPS.": "MCP 服務位址必須使用 HTTPS。",

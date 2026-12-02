@@ -2,8 +2,11 @@ package mcp_test
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -85,19 +88,27 @@ func fixture(t *testing.T) (*model.User, *model.AuthFlowAuthorization) {
 }
 
 type upstream struct {
-	URL             string
-	Resource        string
-	Registration    atomic.Int32
-	Exchanges       atomic.Int32
-	Refreshes       atomic.Int32
-	Calls           atomic.Int32
-	Expires         atomic.Int64
-	TokenFailure    atomic.Int32
-	mu              sync.Mutex
-	challenge       string
-	callback        string
-	refreshStarted  chan struct{}
-	refreshContinue chan struct{}
+	URL                   string
+	Resource              string
+	Registration          atomic.Int32
+	Exchanges             atomic.Int32
+	Refreshes             atomic.Int32
+	Calls                 atomic.Int32
+	Expires               atomic.Int64
+	TokenFailure          atomic.Int32
+	ClientReads           atomic.Int32
+	ManagementStatus      int
+	ManagementError       string
+	ManagementDescription string
+	ManagementURI         string
+	ManagementClientID    string
+	OmitManagement        bool
+	RegistrationStatus    int
+	mu                    sync.Mutex
+	challenge             string
+	callback              string
+	refreshStarted        chan struct{}
+	refreshContinue       chan struct{}
 }
 
 func mockUpstream(t *testing.T) *upstream {
@@ -131,14 +142,42 @@ func mockUpstream(t *testing.T) *upstream {
 			writeJSON(t, w, map[string]any{"issuer": up.URL, "authorization_endpoint": up.URL + "/authorize", "token_endpoint": up.URL + "/token",
 				"registration_endpoint": up.URL + "/register", "code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"client_secret_post"}, "authorization_response_iss_parameter_supported": true})
 		case "/register":
-			up.Registration.Add(1)
+			count := up.Registration.Add(1)
+			if up.RegistrationStatus != 0 {
+				w.WriteHeader(up.RegistrationStatus)
+				return
+			}
 			var data map[string]any
 			require.NoError(t, common.DecodeJson(r.Body, &data))
 			assert.Equal(t, "web", data["application_type"])
-			writeJSON(t, w, map[string]any{"client_id": "gateway-client", "client_secret": "client-secret", "token_endpoint_auth_method": "client_secret_post"})
+			reply := map[string]any{"client_id": fmt.Sprintf("gateway-client-%d", count), "client_secret": "client-secret", "token_endpoint_auth_method": "client_secret_post"}
+			if !up.OmitManagement {
+				target := up.URL + "/registration"
+				if up.ManagementURI != "" {
+					target = up.ManagementURI
+				}
+				reply["registration_client_uri"], reply["registration_access_token"] = target, "management-secret"
+			}
+			writeJSON(t, w, reply)
+		case "/registration":
+			up.ClientReads.Add(1)
+			assert.Equal(t, "Bearer management-secret", r.Header.Get("Authorization"))
+			if up.ManagementStatus != 0 {
+				if up.ManagementStatus == 302 {
+					w.Header().Set("Location", up.ManagementURI)
+				}
+				w.WriteHeader(up.ManagementStatus)
+				writeJSON(t, w, map[string]any{"error": up.ManagementError, "error_description": up.ManagementDescription})
+				return
+			}
+			id := fmt.Sprintf("gateway-client-%d", up.Registration.Load())
+			if up.ManagementClientID != "" {
+				id = up.ManagementClientID
+			}
+			writeJSON(t, w, map[string]any{"client_id": id})
 		case "/token":
 			require.NoError(t, r.ParseForm())
-			assert.Equal(t, "gateway-client", r.Form.Get("client_id"))
+			assert.Equal(t, fmt.Sprintf("gateway-client-%d", up.Registration.Load()), r.Form.Get("client_id"))
 			assert.Equal(t, "client-secret", r.Form.Get("client_secret"))
 			assert.Equal(t, up.URL+"/mcp", r.Form.Get("resource"))
 			access := "upstream-access"
@@ -694,4 +733,255 @@ func TestMCPLiveDiscovery(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "https", targetURL.Scheme)
 	assert.Equal(t, "S256", targetURL.Query().Get("code_challenge_method"))
+}
+
+// Seed historical encrypted records through the real persistence format.
+func storeOAuthClient(t *testing.T, server *model.MCPServer, client mcp.OAuthClient) {
+	t.Helper()
+	key, err := base64.StdEncoding.DecodeString(os.Getenv("MCP_ENCRYPTION_KEY"))
+	require.NoError(t, err)
+	block, err := aes.NewCipher(key)
+	require.NoError(t, err)
+	box, err := cipher.NewGCM(block)
+	require.NoError(t, err)
+	data, err := common.Marshal(client)
+	require.NoError(t, err)
+	nonce := make([]byte, box.NonceSize())
+	encrypted := base64.RawURLEncoding.EncodeToString(box.Seal(nonce, nonce, data, []byte("client:"+server.ID)))
+	require.NoError(t, model.DB.Model(server).Update("client_cipher", encrypted).Error)
+}
+
+func TestMCPDeletedClientRegistrationRecovery(t *testing.T) {
+	for _, status := range []int{401, 404} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			user, identity := fixture(t)
+			up := mockUpstream(t)
+			server := addServer(t, up.URL+"/mcp", "auto")
+			flow := start(t, server, identity, up)
+			complete(t, server, flow, up)
+			engine, key := gateway(t, user.Id)
+			pending, err := mcp.StartConnection(context.Background(), server.ID, identity.AuthSessionIdentity)
+			require.NoError(t, err) // valid saved grant resumes without a new exchange
+			assert.Empty(t, pending.URL)
+			require.NoError(t, model.PauseMCPConnection(user.Id, server.ID))
+			before, err := model.GetMCPServer(server.ID)
+			require.NoError(t, err)
+			other, err := model.BeginMCPConnection(user.Id+100, server)
+			require.NoError(t, err)
+			require.NoError(t, model.UpdateMCPConnection(other, map[string]any{"enabled": true, "grant_cipher": "opaque old grant"}))
+			up.ManagementStatus = status
+			up.ManagementError = "invalid_client"
+			if status == 401 {
+				up.ManagementError = "invalid_token"
+				up.ManagementDescription = "client not found"
+			}
+			replacement := start(t, server, identity, up)
+			parsed, err := url.Parse(replacement.URL)
+			require.NoError(t, err)
+			assert.Equal(t, "gateway-client-2", parsed.Query().Get("client_id"))
+			after, err := model.GetMCPServer(server.ID)
+			require.NoError(t, err)
+			assert.NotEqual(t, before.Revision, after.Revision)
+			otherAfter, err := model.GetMCPConnection(other.UserID, server.ID)
+			require.NoError(t, err)
+			assert.False(t, otherAfter.Enabled)
+			assert.Empty(t, otherAfter.GrantCipher)
+			assert.NotEqual(t, other.Revision, otherAfter.Revision)
+			require.ErrorIs(t, model.UpdateMCPConnection(other, map[string]any{"enabled": true, "grant_cipher": "stale refresh"}), model.ErrMCPConflict)
+			row, err := model.GetMCPConnection(user.Id, server.ID)
+			require.NoError(t, err)
+			assert.Empty(t, row.GrantCipher)
+			assert.False(t, row.Enabled)
+			assert.Equal(t, 403, invoke(engine, server.ID, key, "tools/list", "").Code)
+			complete(t, server, replacement, up)
+			assert.Equal(t, 200, invoke(engine, server.ID, key, "tools/list", "").Code)
+		})
+	}
+}
+
+func TestMCPClientManagementFailuresPreserveRegistration(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		status            int
+		code, description string
+	}{
+		{"invalid management token", 401, "invalid_token", "invalid registration access token"},
+		{"ambiguous unauthorized", 401, "invalid_token", ""},
+		{"forbidden", 403, "access_denied", ""},
+		{"unrecognized not found", 404, "", ""},
+		{"upstream unavailable", 503, "server_error", ""},
+		{"redirect", 302, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, identity := fixture(t)
+			up := mockUpstream(t)
+			server := addServer(t, up.URL+"/mcp", "auto")
+			original := start(t, server, identity, up)
+			before, err := model.GetMCPServer(server.ID)
+			require.NoError(t, err)
+			up.ManagementStatus, up.ManagementError, up.ManagementDescription = tc.status, tc.code, tc.description
+			var redirected atomic.Int32
+			sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { redirected.Add(1); w.WriteHeader(200) }))
+			t.Cleanup(sink.Close)
+			up.ManagementURI = sink.URL
+			_, err = mcp.StartConnection(context.Background(), server.ID, identity.AuthSessionIdentity)
+			require.Error(t, err)
+			assert.NotContains(t, err.Error(), "management-secret")
+			assert.Zero(t, redirected.Load())
+			after, err := model.GetMCPServer(server.ID)
+			require.NoError(t, err)
+			assert.Equal(t, before.ClientCipher, after.ClientCipher)
+			assert.Equal(t, before.Revision, after.Revision)
+			assert.EqualValues(t, 1, up.Registration.Load())
+			complete(t, server, original, up)
+		})
+	}
+}
+
+func TestMCPClientMigrationAndPendingFlowInvalidation(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		t.Run(fmt.Sprint(legacy), func(t *testing.T) {
+			_, identity := fixture(t)
+			up := mockUpstream(t)
+			server := addServer(t, up.URL+"/mcp", "auto")
+			original := start(t, server, identity, up)
+			if legacy {
+				storeOAuthClient(t, server, mcp.OAuthClient{ID: "gateway-client-1", Secret: "client-secret", Issuer: up.URL, Method: "client_secret_post", Registered: true})
+			} else {
+				up.ManagementStatus, up.ManagementError, up.ManagementDescription = 401, "invalid_token", "client not found"
+			}
+			next := start(t, server, identity, up)
+			_, err := mcp.CompleteConnection(context.Background(), server.ID, original.State, original.Cookie, "authorization-code", up.URL, "")
+			require.Error(t, err)
+			assert.Zero(t, up.Exchanges.Load())
+			complete(t, server, next, up)
+			_, err = mcp.CompleteConnection(context.Background(), server.ID, next.State, next.Cookie, "authorization-code", up.URL, "")
+			require.Error(t, err)
+			up.ManagementStatus = 0
+			_, err = mcp.StartConnection(context.Background(), server.ID, identity.AuthSessionIdentity)
+			require.NoError(t, err)
+			assert.EqualValues(t, 2, up.Registration.Load())
+		})
+	}
+}
+
+func TestMCPClientRegistrationCompatibilityAndValidation(t *testing.T) {
+	for _, kind := range []string{"unsupported management", "manual client", "cross origin management", "mismatched client", "failed replacement"} {
+		t.Run(kind, func(t *testing.T) {
+			_, identity := fixture(t)
+			up := mockUpstream(t)
+			server := addServer(t, up.URL+"/mcp", "auto")
+			if kind == "unsupported management" {
+				up.OmitManagement = true
+			}
+			if kind == "manual client" {
+				storeOAuthClient(t, server, mcp.OAuthClient{ID: "manual", Secret: "manual-secret", Issuer: up.URL, Method: "client_secret_post"})
+			}
+			if kind == "cross origin management" {
+				up.ManagementURI = "https://example.com/registration"
+			}
+			first, err := mcp.StartConnection(context.Background(), server.ID, identity.AuthSessionIdentity)
+			if kind == "cross origin management" {
+				require.Error(t, err)
+				stored, err := model.GetMCPServer(server.ID)
+				require.NoError(t, err)
+				assert.Empty(t, stored.ClientCipher)
+				return
+			}
+			require.NoError(t, err)
+			require.NotEmpty(t, first.URL)
+			before, err := model.GetMCPServer(server.ID)
+			require.NoError(t, err)
+			if kind == "mismatched client" {
+				up.ManagementClientID = "unrelated-client"
+			}
+			if kind == "failed replacement" {
+				up.ManagementStatus, up.ManagementError, up.ManagementDescription = 401, "invalid_token", "client not found"
+				up.RegistrationStatus = 503
+			}
+			_, err = mcp.StartConnection(context.Background(), server.ID, identity.AuthSessionIdentity)
+			if kind == "mismatched client" || kind == "failed replacement" {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			after, err := model.GetMCPServer(server.ID)
+			require.NoError(t, err)
+			assert.Equal(t, before.ClientCipher, after.ClientCipher)
+			assert.Equal(t, before.Revision, after.Revision)
+			if kind == "manual client" {
+				assert.Zero(t, up.Registration.Load())
+				assert.Zero(t, up.ClientReads.Load())
+			}
+			if kind == "unsupported management" {
+				assert.EqualValues(t, 1, up.Registration.Load())
+			}
+		})
+	}
+}
+
+func TestMCPConcurrentClientRegistration(t *testing.T) {
+	_, identity := fixture(t)
+	up := mockUpstream(t)
+	server := addServer(t, up.URL+"/mcp", "auto")
+	var workers sync.WaitGroup
+	errs := make(chan error, 4)
+	for range 4 {
+		workers.Go(func() {
+			result, err := mcp.StartConnection(context.Background(), server.ID, identity.AuthSessionIdentity)
+			if err == nil {
+				parsed, parseErr := url.Parse(result.URL)
+				err = parseErr
+				if err == nil && parsed.Query().Get("client_id") != "gateway-client-1" {
+					err = fmt.Errorf("unexpected client identity")
+				}
+			}
+			errs <- err
+		})
+	}
+	workers.Wait()
+	close(errs)
+	successes := 0
+	for err := range errs {
+		if err == nil {
+			successes++
+		} else {
+			require.True(t, errors.Is(err, model.ErrMCPConflict), "unexpected error: %v", err)
+		}
+	}
+	assert.Positive(t, successes)
+	assert.EqualValues(t, 1, up.Registration.Load())
+}
+
+func TestMCPRegistrationTransactionSerializesReplicas(t *testing.T) {
+	_, _ = fixture(t)
+	server := addServer(t, "https://example.com/mcp", "auto")
+	// Separate callers bypass the in-process singleflight; the database must
+	// serialize the conditional registration even when replicas do not share RAM.
+	if os.Getenv("MCP_TEST_DIALECT") != "" {
+		db, err := model.DB.DB()
+		require.NoError(t, err)
+		db.SetMaxOpenConns(4)
+	}
+	var registrations atomic.Int32
+	var workers sync.WaitGroup
+	results := make(chan error, 4)
+	for range 4 {
+		workers.Go(func() {
+			_, err := model.WithMCPClientRegistration(context.Background(), server.ID, server.Revision, func(current *model.MCPServer) (string, error) {
+				if current.ClientCipher != "" {
+					return current.ClientCipher, nil
+				}
+				registrations.Add(1)
+				return "encrypted registration fixture", nil
+			})
+			results <- err
+		})
+	}
+	workers.Wait()
+	close(results)
+	for err := range results {
+		require.NoError(t, err)
+	}
+	assert.EqualValues(t, 1, registrations.Load())
 }

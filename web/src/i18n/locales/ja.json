@@ -3945,6 +3945,7 @@
     "MCP authorization issuer did not match.": "MCP 認可の発行者が一致しません。",
     "MCP authorization request was rejected.": "MCP 認可リクエストが拒否されました。",
     "MCP authorization was not completed.": "MCP 認可が完了していません。",
+    "MCP client management access was rejected. Ask an administrator to repair the registration.": "MCP クライアント管理へのアクセスが拒否されました。管理者に登録設定の修復を依頼してください。",
     "MCP client metadata requires a public HTTPS URL.": "MCP クライアントメタデータには公開 HTTPS URL が必要です。",
     "MCP configuration changed. Reload and try again.": "MCP 設定が変更されました。再読み込みしてやり直してください。",
     "MCP endpoints must use HTTPS.": "MCP エンドポイントには HTTPS が必要です。",

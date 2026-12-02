@@ -3945,6 +3945,7 @@
     "MCP authorization issuer did not match.": "Nhà phát hành quyền MCP không khớp.",
     "MCP authorization request was rejected.": "Yêu cầu cấp quyền MCP bị từ chối.",
     "MCP authorization was not completed.": "Chưa hoàn tất cấp quyền MCP.",
+    "MCP client management access was rejected. Ask an administrator to repair the registration.": "Quyền quản lý ứng dụng khách MCP bị từ chối. Hãy nhờ quản trị viên khắc phục đăng ký.",
     "MCP client metadata requires a public HTTPS URL.": "Siêu dữ liệu ứng dụng MCP cần URL HTTPS công khai.",
     "MCP configuration changed. Reload and try again.": "Cấu hình MCP đã thay đổi. Hãy tải lại và thử lại.",
     "MCP endpoints must use HTTPS.": "Địa chỉ MCP phải sử dụng HTTPS.",

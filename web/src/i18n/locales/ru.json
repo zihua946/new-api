@@ -3945,6 +3945,7 @@
     "MCP authorization issuer did not match.": "Издатель авторизации MCP не совпадает.",
     "MCP authorization request was rejected.": "Запрос авторизации MCP отклонён.",
     "MCP authorization was not completed.": "Авторизация MCP не завершена.",
+    "MCP client management access was rejected. Ask an administrator to repair the registration.": "Доступ к управлению клиентом MCP отклонён. Попросите администратора исправить регистрацию.",
     "MCP client metadata requires a public HTTPS URL.": "Для метаданных клиента MCP нужен публичный HTTPS URL.",
     "MCP configuration changed. Reload and try again.": "Конфигурация MCP изменилась. Обновите страницу и повторите.",
     "MCP endpoints must use HTTPS.": "Адреса MCP должны использовать HTTPS.",

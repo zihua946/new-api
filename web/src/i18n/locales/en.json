@@ -3945,6 +3945,7 @@
     "MCP authorization issuer did not match.": "MCP authorization issuer did not match.",
     "MCP authorization request was rejected.": "MCP authorization request was rejected.",
     "MCP authorization was not completed.": "MCP authorization was not completed.",
+    "MCP client management access was rejected. Ask an administrator to repair the registration.": "MCP client management access was rejected. Ask an administrator to repair the registration.",
     "MCP client metadata requires a public HTTPS URL.": "MCP client metadata requires a public HTTPS URL.",
     "MCP configuration changed. Reload and try again.": "MCP configuration changed. Reload and try again.",
     "MCP endpoints must use HTTPS.": "MCP endpoints must use HTTPS.",
