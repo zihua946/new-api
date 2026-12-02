@@ -18,67 +18,31 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
-export const serverSchema = z
-  .object({
-    name: z
-      .string()
-      .trim()
-      .min(1, 'MCP server name must contain 1 to 200 characters.')
-      .max(200, 'MCP server name must contain 1 to 200 characters.'),
-    url: z
-      .url('Invalid MCP endpoint.')
-      .refine((value) => /^https?:\/\//.test(value), 'Invalid MCP endpoint.'),
-    auth_mode: z.enum(['auto', 'oauth', 'headers', 'none']),
-    timeout: z
-      .number()
-      .int()
-      .min(1, 'MCP timeout must be between 1 and 600 seconds.')
-      .max(600, 'MCP timeout must be between 1 and 600 seconds.'),
-    enabled: z.boolean(),
-    headers: z.string().refine((value) => {
-      try {
-        return z.record(z.string(), z.string()).safeParse(JSON.parse(value))
-          .success
-      } catch {
-        return false
-      }
-    }, 'Headers must be a JSON object with string values.'),
-    replace_headers: z.boolean(),
-    replace_client: z.boolean(),
-    issuer: z.string(),
-    client_id: z.string(),
-    client_secret: z.string(),
-    client_method: z.enum([
-      'none',
-      'client_secret_post',
-      'client_secret_basic',
-    ]),
-  })
-  .superRefine((value, context) => {
-    if (
-      value.replace_client &&
-      value.client_id &&
-      !z.url().safeParse(value.issuer).success
-    ) {
-      context.addIssue({
-        code: 'custom',
-        path: ['issuer'],
-        message: 'Invalid MCP OAuth issuer.',
-      })
+export const serverSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(1, 'MCP server name must contain 1 to 200 characters.')
+    .max(200, 'MCP server name must contain 1 to 200 characters.'),
+  url: z
+    .url('Invalid MCP endpoint.')
+    .refine((value) => /^https?:\/\//.test(value), 'Invalid MCP endpoint.'),
+  timeout: z
+    .number()
+    .int()
+    .min(1, 'MCP timeout must be between 1 and 600 seconds.')
+    .max(600, 'MCP timeout must be between 1 and 600 seconds.'),
+  enabled: z.boolean(),
+  headers: z.string().refine((value) => {
+    try {
+      return z.record(z.string(), z.string()).safeParse(JSON.parse(value))
+        .success
+    } catch {
+      return false
     }
-    if (
-      value.replace_client &&
-      value.client_id &&
-      value.client_method !== 'none' &&
-      !value.client_secret
-    ) {
-      context.addIssue({
-        code: 'custom',
-        path: ['client_secret'],
-        message: 'Invalid MCP OAuth client configuration.',
-      })
-    }
-  })
+  }, 'Headers must be a JSON object with string values.'),
+  replace_headers: z.boolean(),
+})
 
 export type ServerFormValues = z.infer<typeof serverSchema>
 

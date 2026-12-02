@@ -24,12 +24,13 @@ export interface MCPServer {
   name: string
   type: string
   gateway_url: string
-  status: 'connected' | 'disconnected' | 'reauthorize'
+  status: 'connected' | 'disconnected' | 'reauthorize' | 'paused'
   enabled: boolean
   url?: string
   auth_mode?: string
   timeout?: number
   revision?: string
+  has_connection?: boolean
   has_headers: boolean
   has_client: boolean
 }
@@ -65,7 +66,7 @@ export async function mutateServer(
   method: 'POST' | 'PUT' | 'DELETE',
   path: string,
   body: string,
-  proof: string
+  proof?: string
 ): Promise<{ authorization_url?: string }> {
   const response = await api.request({
     method,
@@ -75,7 +76,7 @@ export async function mutateServer(
     headers: {
       'Content-Type': 'application/json',
       'X-MCP-Request': '1',
-      'X-Security-Proof': proof,
+      ...(proof ? { 'X-Security-Proof': proof } : {}),
     },
   })
   return requireServerSuccess(response.data).data ?? {}

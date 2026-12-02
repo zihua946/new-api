@@ -27,18 +27,19 @@ type ServerInput struct {
 }
 
 type ServerView struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Type       string `json:"type"`
-	GatewayURL string `json:"gateway_url"`
-	Status     string `json:"status"`
-	URL        string `json:"url,omitempty"`
-	AuthMode   string `json:"auth_mode,omitempty"`
-	Timeout    int    `json:"timeout,omitempty"`
-	Enabled    bool   `json:"enabled"`
-	Revision   string `json:"revision,omitempty"`
-	HasHeaders bool   `json:"has_headers"`
-	HasClient  bool   `json:"has_client"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Type          string `json:"type"`
+	GatewayURL    string `json:"gateway_url"`
+	Status        string `json:"status"`
+	URL           string `json:"url,omitempty"`
+	AuthMode      string `json:"auth_mode,omitempty"`
+	Timeout       int    `json:"timeout,omitempty"`
+	Enabled       bool   `json:"enabled"`
+	Revision      string `json:"revision,omitempty"`
+	HasHeaders    bool   `json:"has_headers"`
+	HasConnection bool   `json:"has_connection"`
+	HasClient     bool   `json:"has_client"`
 }
 
 type ServerPage struct {
@@ -82,8 +83,12 @@ func ListServers(userID int, admin bool, page int, search string) (*ServerPage, 
 	}
 	for _, server := range servers {
 		view := ServerView{ID: server.ID, Name: server.Name, Type: "streamable-http", GatewayURL: base + "/mcp/" + server.ID, Enabled: server.Enabled, Status: "disconnected"}
-		if row, ok := byServer[server.ID]; ok && row.Enabled {
-			view.Status = "connected"
+		if row, ok := byServer[server.ID]; ok && (row.Enabled || row.GrantCipher != "") {
+			view.HasConnection = true
+			view.Status = "paused"
+			if row.Enabled {
+				view.Status = "connected"
+			}
 			if row.ServerRevision != server.Revision {
 				view.Status = "reauthorize"
 			}

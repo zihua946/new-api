@@ -34,6 +34,7 @@ func SetMCPRouter(engine *gin.Engine) {
 	})
 	session.GET("/marketplace", controller.MCPList)
 	session.POST("/connections/:id", middleware.UserCriticalRateLimit("mcp-connect"), controller.MCPConnect)
+	session.PUT("/connections/:id", middleware.UserCriticalRateLimit("mcp-connect"), controller.MCPConnect)
 	session.DELETE("/connections/:id", middleware.UserCriticalRateLimit("mcp-connect"), controller.MCPConnect)
 	admin := session.Group("", middleware.AdminAuth())
 	admin.GET("/servers", middleware.RequirePermission(authz.MCPRead), controller.MCPList)

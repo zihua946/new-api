@@ -67,3 +67,17 @@ test('mutations hash the exact body and mark the proof as single-use for the sha
   )
   vi.unstubAllGlobals()
 })
+
+test('marketplace connection mutations send CSRF headers without a password proof', async () => {
+  const request = vi
+    .spyOn(api, 'request')
+    .mockResolvedValue({ data: { success: true, data: {} } })
+  await mutateServer('PUT', '/api/mcp/connections/server', '{"enabled":false}')
+  expect(request).toHaveBeenCalledWith(
+    expect.objectContaining({
+      method: 'PUT',
+      data: '{"enabled":false}',
+      headers: { 'Content-Type': 'application/json', 'X-MCP-Request': '1' },
+    })
+  )
+})

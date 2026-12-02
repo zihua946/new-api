@@ -119,3 +119,9 @@ func DisconnectMCPConnection(userID int, serverID string) error {
 	return DB.Model(&MCPUserConnection{}).Where("user_id = ? AND server_id = ?", userID, serverID).
 		Updates(map[string]any{"enabled": false, "grant_cipher": "", "revision": uuid.NewString(), "refresh_claim": "", "refresh_until": 0}).Error
 }
+
+// Pausing preserves credentials but invalidates pending callbacks and MCP sessions.
+func PauseMCPConnection(userID int, serverID string) error {
+	return DB.Model(&MCPUserConnection{}).Where("user_id = ? AND server_id = ?", userID, serverID).
+		Updates(map[string]any{"enabled": false, "revision": uuid.NewString(), "refresh_claim": "", "refresh_until": 0}).Error
+}

@@ -86,6 +86,7 @@ func fixture(t *testing.T) (*model.User, *model.AuthFlowAuthorization) {
 
 type upstream struct {
 	URL             string
+	Resource        string
 	Registration    atomic.Int32
 	Exchanges       atomic.Int32
 	Refreshes       atomic.Int32
@@ -105,7 +106,7 @@ func mockUpstream(t *testing.T) *upstream {
 	up.Expires.Store(3600)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/mcp":
+		case "/mcp", "/mcp/资本市场争议", "/mcp/a/b":
 			if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer upstream-") {
 				w.Header().Set("WWW-Authenticate", `Basic realm="unused", Bearer realm="mcp", resource_metadata="`+up.URL+`/.well-known/oauth-protected-resource/mcp", scope="user"`)
 				w.WriteHeader(401)
@@ -125,7 +126,7 @@ func mockUpstream(t *testing.T) *upstream {
 			w.Header().Set("Set-Cookie", "upstream-secret=never-forward")
 			fmt.Fprint(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[]}}\n\n")
 		case "/.well-known/oauth-protected-resource/mcp":
-			writeJSON(t, w, map[string]any{"resource": up.URL + "/mcp", "authorization_servers": []string{up.URL}, "scopes_supported": []string{"user"}})
+			writeJSON(t, w, map[string]any{"resource": up.Resource, "authorization_servers": []string{up.URL}, "scopes_supported": []string{"user"}})
 		case "/.well-known/oauth-authorization-server":
 			writeJSON(t, w, map[string]any{"issuer": up.URL, "authorization_endpoint": up.URL + "/authorize", "token_endpoint": up.URL + "/token",
 				"registration_endpoint": up.URL + "/register", "code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"client_secret_post"}, "authorization_response_iss_parameter_supported": true})
@@ -167,6 +168,7 @@ func mockUpstream(t *testing.T) *upstream {
 		}
 	}))
 	up.URL = server.URL
+	up.Resource = server.URL + "/mcp"
 	t.Cleanup(server.Close)
 	return up
 }
@@ -190,7 +192,7 @@ func addServer(t *testing.T, target, mode string) *model.MCPServer {
 
 func start(t *testing.T, server *model.MCPServer, proof *model.AuthFlowAuthorization, up *upstream) *mcp.ConnectResult {
 	t.Helper()
-	flow, err := mcp.StartConnection(context.Background(), server.ID, proof)
+	flow, err := mcp.StartConnection(context.Background(), server.ID, proof.AuthSessionIdentity)
 	require.NoError(t, err)
 	u, err := url.Parse(flow.URL)
 	require.NoError(t, err)
@@ -416,11 +418,11 @@ func TestMCPBlocksPrivateDiscoveryAndCredentialRedirects(t *testing.T) {
 	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, destination.URL, 307) }))
 	defer source.Close()
 	server := addServer(t, source.URL, "auto")
-	_, err := mcp.StartConnection(context.Background(), server.ID, proof)
+	_, err := mcp.StartConnection(context.Background(), server.ID, proof.AuthSessionIdentity)
 	require.Error(t, err)
 	assert.EqualValues(t, 0, leaked.Load())
 	t.Setenv("MCP_ALLOWED_PRIVATE_HOSTS", "")
-	_, err = mcp.StartConnection(context.Background(), server.ID, proof)
+	_, err = mcp.StartConnection(context.Background(), server.ID, proof.AuthSessionIdentity)
 	require.Error(t, err)
 	assert.EqualValues(t, 0, leaked.Load())
 }
@@ -530,4 +532,159 @@ func TestMCPRefreshRejectionRevokesGrantButTransientFailureAllowsRetry(t *testin
 			}
 		})
 	}
+}
+
+func TestMCPUnicodeResourceDiscovery(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, resource string
+		success              bool
+	}{
+		{"encoded Chinese path", "/mcp/%E8%B5%84%E6%9C%AC%E5%B8%82%E5%9C%BA%E4%BA%89%E8%AE%AE", "/mcp/资本市场争议", true},
+		{"different resource", "/mcp", "/different", false},
+		{"encoded slash is distinct", "/mcp/a%2Fb", "/mcp/a/b", false},
+		{"different query", "/mcp?tenant=one", "/mcp?tenant=two", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, identity := fixture(t)
+			up := mockUpstream(t)
+			up.Resource = up.URL + tc.resource
+			server := addServer(t, up.URL+tc.path, "auto")
+			flow, err := mcp.StartConnection(context.Background(), server.ID, identity.AuthSessionIdentity)
+			if !tc.success {
+				require.Error(t, err)
+				assert.Zero(t, up.Registration.Load())
+				return
+			}
+			require.NoError(t, err)
+			target, err := url.Parse(flow.URL)
+			require.NoError(t, err)
+			assert.Equal(t, up.Resource, target.Query().Get("resource"))
+			assert.Equal(t, "S256", target.Query().Get("code_challenge_method"))
+		})
+	}
+}
+
+func TestMCPPauseResumeAndReset(t *testing.T) {
+	user, identity := fixture(t)
+	up := mockUpstream(t)
+	server := addServer(t, up.URL+"/mcp", "auto")
+	flow := start(t, server, identity, up)
+	complete(t, server, flow, up)
+	before, err := model.GetMCPConnection(user.Id, server.ID)
+	require.NoError(t, err)
+	engine, key := gateway(t, user.Id)
+	require.NoError(t, model.PauseMCPConnection(user.Id, server.ID))
+	paused, err := model.GetMCPConnection(user.Id, server.ID)
+	require.NoError(t, err)
+	assert.False(t, paused.Enabled)
+	assert.Equal(t, before.GrantCipher, paused.GrantCipher)
+	assert.NotEqual(t, before.Revision, paused.Revision)
+	assert.Equal(t, http.StatusForbidden, invoke(engine, server.ID, key, "tools/list", "").Code)
+	page, err := mcp.ListServers(user.Id, false, 1, "")
+	require.NoError(t, err)
+	assert.Equal(t, "paused", page.Items[0].Status)
+	assert.True(t, page.Items[0].HasConnection)
+	resumed, err := mcp.StartConnection(context.Background(), server.ID, identity.AuthSessionIdentity)
+	require.NoError(t, err)
+	assert.Empty(t, resumed.URL)
+	assert.EqualValues(t, 1, up.Exchanges.Load())
+	assert.EqualValues(t, 1, up.Registration.Load())
+	assert.Equal(t, http.StatusOK, invoke(engine, server.ID, key, "tools/list", "").Code)
+	require.NoError(t, model.DisconnectMCPConnection(user.Id, server.ID))
+	reset, err := model.GetMCPConnection(user.Id, server.ID)
+	require.NoError(t, err)
+	assert.Empty(t, reset.GrantCipher)
+	assert.False(t, reset.Enabled)
+	flow = start(t, server, identity, up)
+	require.NoError(t, model.PauseMCPConnection(user.Id, server.ID))
+	_, err = mcp.CompleteConnection(context.Background(), server.ID, flow.State, flow.Cookie, "code", up.URL, "")
+	require.Error(t, err)
+	assert.EqualValues(t, 1, up.Exchanges.Load())
+}
+
+func TestMCPConnectionUsesSessionWithoutPasswordProof(t *testing.T) {
+	user, identity := fixture(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.AuditLog{}))
+	model.LOG_DB = model.DB
+	server := addServer(t, "https://example.com/mcp", "none")
+	for _, tc := range []struct {
+		name, method, body string
+		live               bool
+		status             int
+	}{
+		{"connect", "POST", "{}", true, 200},
+		{"pause", "PUT", `{"enabled":false}`, true, 200},
+		{"cannot bypass authorization with PUT", "PUT", `{"enabled":true}`, true, 400},
+		{"reset", "DELETE", "{}", true, 200},
+		{"missing session", "POST", "{}", false, 401},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(response)
+			c.Request = httptest.NewRequest(tc.method, "/api/mcp/connections/"+server.ID, strings.NewReader(tc.body))
+			c.Params = gin.Params{{Key: "id", Value: server.ID}}
+			c.Set("id", user.Id)
+			if tc.live {
+				c.Set("session_id", identity.SessionID)
+				c.Set("auth_version", int64(1))
+				c.Set("session_version", int64(1))
+			}
+			controller.MCPConnect(c)
+			assert.Equal(t, tc.status, response.Code, response.Body.String())
+		})
+	}
+	require.NoError(t, model.DB.Model(&model.UserSession{}).Where("sid = ?", identity.SessionID).Update("status", model.UserSessionStatusRevoked).Error)
+	_, err := mcp.StartConnection(context.Background(), server.ID, identity.AuthSessionIdentity)
+	require.Error(t, err)
+}
+
+func TestMCPConnectionRouteRequiresSessionAndCSRF(t *testing.T) {
+	_, identity := fixture(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.AuditLog{}))
+	model.LOG_DB = model.DB
+	previous := common.SessionSecret
+	common.SessionSecret = "mcp-test-session-secret"
+	t.Cleanup(func() { common.SessionSecret = previous })
+	token, _, err := service.IssueAccessToken(identity.AuthSessionIdentity)
+	require.NoError(t, err)
+	server := addServer(t, "https://example.com/mcp", "none")
+	engine := gin.New()
+	router.SetMCPRouter(engine)
+	for _, tc := range []struct {
+		name, origin, fetch, header, token string
+		status                             int
+	}{
+		{"same origin session", "https://gateway.example", "same-origin", "1", token, 200},
+		{"missing custom header", "https://gateway.example", "same-origin", "", token, 403},
+		{"cross origin", "https://evil.example", "cross-site", "1", token, 403},
+		{"missing session", "https://gateway.example", "same-origin", "1", "", 401},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest("POST", "/api/mcp/connections/"+server.ID, strings.NewReader("{}"))
+			r.Header.Set("Authorization", "Bearer "+tc.token)
+			r.Header.Set("Origin", tc.origin)
+			r.Header.Set("Sec-Fetch-Site", tc.fetch)
+			r.Header.Set("X-MCP-Request", tc.header)
+			w := httptest.NewRecorder()
+			engine.ServeHTTP(w, r)
+			assert.Equal(t, tc.status, w.Code, w.Body.String())
+		})
+	}
+}
+
+func TestMCPLiveDiscovery(t *testing.T) {
+	target := os.Getenv("MCP_TEST_LIVE_URL")
+	if target == "" {
+		t.Skip("MCP_TEST_LIVE_URL is not configured")
+	}
+	_, identity := fixture(t)
+	t.Setenv("MCP_PUBLIC_BASE_URL", "https://api-test2.knowyet.com")
+	server := addServer(t, target, "auto")
+	result, err := mcp.StartConnection(context.Background(), server.ID, identity.AuthSessionIdentity)
+	require.NoError(t, err)
+	require.NotEmpty(t, result.URL)
+	targetURL, err := url.Parse(result.URL)
+	require.NoError(t, err)
+	assert.Equal(t, "https", targetURL.Scheme)
+	assert.Equal(t, "S256", targetURL.Query().Get("code_challenge_method"))
 }

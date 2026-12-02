@@ -33,7 +33,6 @@ import {
   FieldLabel,
 } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 
 import type { MCPServer } from './api'
 import {
@@ -57,43 +56,25 @@ export function ServerDialog(props: ServerDialogProps) {
     defaultValues: {
       name: props.server?.name ?? '',
       url: props.server?.url ?? '',
-      auth_mode:
-        (props.server?.auth_mode as ServerFormValues['auth_mode']) ?? 'auto',
       timeout: props.server?.timeout ?? 60,
       enabled: props.server?.enabled ?? true,
       headers: '{}',
       replace_headers: !props.server,
-      replace_client: false,
-      issuer: '',
-      client_id: '',
-      client_secret: '',
-      client_method: 'client_secret_post',
     },
   })
   const errors = form.formState.errors
   const replaceHeaders = form.watch('replace_headers')
-  const replaceClient = form.watch('replace_client')
   const submit = async (value: ServerFormValues) => {
     await props.onSave({
       name: value.name,
       type: 'streamable-http',
       url: value.url,
-      auth_mode: value.auth_mode,
+      auth_mode: props.server?.auth_mode ?? 'auto',
       timeout: value.timeout,
       enabled: value.enabled,
       revision: props.server?.revision,
       ...(value.replace_headers
         ? { headers: JSON.parse(value.headers) as Record<string, string> }
-        : {}),
-      ...(value.replace_client
-        ? {
-            oauth_client: {
-              issuer: value.issuer,
-              client_id: value.client_id,
-              client_secret: value.client_secret,
-              token_endpoint_auth_method: value.client_method,
-            },
-          }
         : {}),
     })
   }
@@ -150,30 +131,6 @@ export function ServerDialog(props: ServerDialogProps) {
                 {t(errors.url.message)}
               </FieldDescription>
             )}
-          </Field>
-          <Field>
-            <FieldLabel htmlFor='mcp-auth'>{t('Authentication')}</FieldLabel>
-            <NativeSelect
-              id='mcp-auth'
-              {...form.register('auth_mode')}
-              disabled={props.pending}
-            >
-              <NativeSelectOption value='auto'>
-                {t('Automatic discovery')}
-              </NativeSelectOption>
-              <NativeSelectOption value='oauth'>OAuth</NativeSelectOption>
-              <NativeSelectOption value='headers'>
-                {t('Shared headers')}
-              </NativeSelectOption>
-              <NativeSelectOption value='none'>
-                {t('No authentication')}
-              </NativeSelectOption>
-            </NativeSelect>
-            <FieldDescription>
-              {t(
-                'OAuth credentials are isolated per user. Shared headers are used for every enabled user.'
-              )}
-            </FieldDescription>
           </Field>
           {props.server && (
             <Field orientation='horizontal'>
@@ -240,86 +197,6 @@ export function ServerDialog(props: ServerDialogProps) {
               {t('Publish in MCP marketplace')}
             </FieldLabel>
           </Field>
-          <Field orientation='horizontal'>
-            <Checkbox
-              id='mcp-manual-client'
-              checked={replaceClient}
-              disabled={props.pending}
-              onCheckedChange={(checked) =>
-                form.setValue('replace_client', checked === true)
-              }
-            />
-            <FieldLabel htmlFor='mcp-manual-client'>
-              {t('Configure or replace OAuth client')}
-            </FieldLabel>
-          </Field>
-          {replaceClient && (
-            <>
-              <Field>
-                <FieldLabel htmlFor='mcp-issuer'>
-                  {t('OAuth issuer')}
-                </FieldLabel>
-                <Input
-                  id='mcp-issuer'
-                  {...form.register('issuer')}
-                  disabled={props.pending}
-                  aria-invalid={Boolean(errors.issuer)}
-                />
-                {errors.issuer?.message && (
-                  <FieldDescription role='alert'>
-                    {t(errors.issuer.message)}
-                  </FieldDescription>
-                )}
-              </Field>
-              <Field>
-                <FieldLabel htmlFor='mcp-client'>Client ID</FieldLabel>
-                <Input
-                  id='mcp-client'
-                  {...form.register('client_id')}
-                  disabled={props.pending}
-                />
-                <FieldDescription>
-                  {t(
-                    'Leave Client ID empty to use automatic client registration.'
-                  )}
-                </FieldDescription>
-              </Field>
-              <Field>
-                <FieldLabel htmlFor='mcp-method'>
-                  {t('Client authentication method')}
-                </FieldLabel>
-                <NativeSelect
-                  id='mcp-method'
-                  {...form.register('client_method')}
-                  disabled={props.pending}
-                >
-                  <NativeSelectOption value='client_secret_post'>
-                    client_secret_post
-                  </NativeSelectOption>
-                  <NativeSelectOption value='client_secret_basic'>
-                    client_secret_basic
-                  </NativeSelectOption>
-                  <NativeSelectOption value='none'>none</NativeSelectOption>
-                </NativeSelect>
-              </Field>
-              <Field>
-                <FieldLabel htmlFor='mcp-secret'>Client Secret</FieldLabel>
-                <Input
-                  id='mcp-secret'
-                  type='password'
-                  autoComplete='new-password'
-                  {...form.register('client_secret')}
-                  disabled={props.pending}
-                  aria-invalid={Boolean(errors.client_secret)}
-                />
-                {errors.client_secret?.message && (
-                  <FieldDescription role='alert'>
-                    {t(errors.client_secret.message)}
-                  </FieldDescription>
-                )}
-              </Field>
-            </>
-          )}
           {props.server && (
             <FieldDescription>
               {t(

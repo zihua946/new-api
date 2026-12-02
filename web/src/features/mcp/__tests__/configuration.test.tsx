@@ -20,6 +20,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, test, vi } from 'vitest'
 
+import { MCPConnectionControls } from '../connection-controls'
 import { importServerNames } from '../schema'
 import { ImportDialog, ServerDialog } from '../server-dialog'
 
@@ -34,6 +35,14 @@ test('creating a server rejects missing fields and submits the entered remote co
       onSave={onSave}
     />
   )
+  expect(
+    screen.queryByRole('combobox', { name: 'Authentication' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('checkbox', {
+      name: 'Configure or replace OAuth client',
+    })
+  ).not.toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Save' }))
   expect(await screen.findAllByRole('alert')).toHaveLength(2)
   expect(onSave).not.toHaveBeenCalled()
@@ -139,4 +148,83 @@ test('an empty import disables submission and presents an accessible editor', ()
   expect(
     screen.getByRole('textbox', { name: 'MCP JSON configuration' })
   ).toBeVisible()
+})
+
+test('the connection switch pauses without resetting, resumes saved credentials and disables pending actions', async () => {
+  const user = userEvent.setup()
+  const onToggle = vi.fn()
+  const onReset = vi.fn()
+  const server = {
+    id: 'server',
+    name: 'Credit',
+    type: 'streamable-http',
+    gateway_url: 'https://gateway.example/mcp/server',
+    enabled: true,
+    has_headers: false,
+    has_client: true,
+    has_connection: true,
+    status: 'connected' as const,
+  }
+  const { rerender } = render(
+    <MCPConnectionControls
+      server={server}
+      pending={false}
+      onToggle={onToggle}
+      onReset={onReset}
+    />
+  )
+  const toggle = screen.getByRole('switch', { name: 'Connect: Credit' })
+  expect(toggle).toBeChecked()
+  await user.click(toggle)
+  expect(onToggle).toHaveBeenLastCalledWith(false)
+  expect(onReset).not.toHaveBeenCalled()
+  rerender(
+    <MCPConnectionControls
+      server={{ ...server, status: 'paused' }}
+      pending={false}
+      onToggle={onToggle}
+      onReset={onReset}
+    />
+  )
+  expect(toggle).not.toBeChecked()
+  toggle.focus()
+  await user.keyboard(' ')
+  expect(onToggle).toHaveBeenLastCalledWith(true)
+  await user.click(screen.getByRole('button', { name: 'Reset' }))
+  expect(onReset).toHaveBeenCalledOnce()
+  rerender(
+    <MCPConnectionControls
+      server={server}
+      pending
+      onToggle={onToggle}
+      onReset={onReset}
+    />
+  )
+  expect(toggle).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Reset' })).toBeDisabled()
+})
+
+test('a server without a saved connection offers a switch but no reset action', () => {
+  render(
+    <MCPConnectionControls
+      server={{
+        id: 'new',
+        name: 'New',
+        type: 'streamable-http',
+        gateway_url: 'https://gateway.example/mcp/new',
+        enabled: true,
+        has_headers: false,
+        has_client: false,
+        status: 'disconnected',
+        has_connection: false,
+      }}
+      pending={false}
+      onToggle={vi.fn()}
+      onReset={vi.fn()}
+    />
+  )
+  expect(screen.getByRole('switch', { name: 'Connect: New' })).not.toBeChecked()
+  expect(
+    screen.queryByRole('button', { name: 'Reset' })
+  ).not.toBeInTheDocument()
 })

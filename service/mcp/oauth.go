@@ -52,13 +52,30 @@ func CookieName(state string) string {
 	return "mcp_oauth_" + base64.RawURLEncoding.EncodeToString(digest[:12])
 }
 
-func StartConnection(ctx context.Context, serverID string, authorization *model.AuthFlowAuthorization) (*ConnectResult, error) {
+func StartConnection(ctx context.Context, serverID string, identity model.AuthSessionIdentity) (*ConnectResult, error) {
+	if _, _, err := service.ValidateLoginSession(identity); err != nil {
+		return nil, err
+	}
 	if _, err := encryption(); err != nil {
 		return nil, err
 	}
 	server, err := model.GetMCPServer(serverID)
 	if err != nil || !server.Enabled {
 		return nil, fail(404, "MCP server is unavailable.")
+	}
+	// Re-enabling a paused OAuth connection reuses its encrypted grant. A stale
+	// server configuration or expired non-refreshable grant requires authorization.
+	current, loadErr := model.GetMCPConnection(identity.UserID, server.ID)
+	if loadErr != nil && !errors.Is(loadErr, gorm.ErrRecordNotFound) {
+		return nil, loadErr
+	}
+	if loadErr == nil && current.ServerRevision == server.Revision && current.GrantCipher != "" {
+		var grant OAuthGrant
+		if open(current.GrantCipher, "grant:"+current.ID, &grant) == nil && grant.AccessToken != "" &&
+			(grant.ExpiresAt == 0 || grant.ExpiresAt > time.Now().Unix() || grant.RefreshToken != "") {
+			err = model.UpdateMCPConnection(current, map[string]any{"enabled": true, "revision": uuid.NewString(), "refresh_claim": "", "refresh_until": 0})
+			return &ConnectResult{}, err
+		}
 	}
 	var meta *discovery
 	oauthRequired := server.AuthMode == "oauth"
@@ -75,10 +92,10 @@ func StartConnection(ctx context.Context, serverID string, authorization *model.
 			return nil, err
 		}
 	}
-	if err = service.ValidateStepUpIdentity(authorization.AuthSessionIdentity); err != nil {
+	if err = service.ValidateStepUpIdentity(identity); err != nil {
 		return nil, err
 	}
-	row, err := model.BeginMCPConnection(authorization.UserID, server)
+	row, err := model.BeginMCPConnection(identity.UserID, server)
 	if err != nil {
 		return nil, err
 	}
@@ -93,13 +110,13 @@ func StartConnection(ctx context.Context, serverID string, authorization *model.
 	}
 	cookie := base64.RawURLEncoding.EncodeToString(cookieBytes)
 	hash := sha256.Sum256([]byte(cookie))
-	flow := oauthFlow{ConnectionRevision: row.Revision, ServerRevision: row.ServerRevision, Authorization: *authorization, Meta: *meta, Client: *client, Verifier: verifier, CookieHash: base64.RawURLEncoding.EncodeToString(hash[:])}
+	flow := oauthFlow{ConnectionRevision: row.Revision, ServerRevision: row.ServerRevision, Authorization: model.AuthFlowAuthorization{AuthSessionIdentity: identity}, Meta: *meta, Client: *client, Verifier: verifier, CookieHash: base64.RawURLEncoding.EncodeToString(hash[:])}
 	payload, err := seal(flow, "flow:"+server.ID)
 	if err != nil {
 		return nil, err
 	}
 	state, _, err := model.CreateAuthFlow(model.AuthFlowCreate{Purpose: flowPurpose, Provider: server.ID,
-		UserId: authorization.UserID, SessionId: authorization.SessionID, Payload: payload, ExpiresAt: time.Now().Add(10 * time.Minute)})
+		UserId: identity.UserID, SessionId: identity.SessionID, Payload: payload, ExpiresAt: time.Now().Add(10 * time.Minute)})
 	if err != nil {
 		return nil, err
 	}

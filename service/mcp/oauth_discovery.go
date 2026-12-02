@@ -149,7 +149,10 @@ func discover(ctx context.Context, server *model.MCPServer) (*discovery, bool, e
 			break
 		}
 	}
-	if err != nil || resource.Resource != server.URL || len(resource.Servers) == 0 || len(resource.Servers) > 16 {
+	// Compare serialized URLs so Unicode paths and their percent-encoded form
+	// identify the same resource, without decoding reserved path separators.
+	resourceURL, resourceErr := endpoint(resource.Resource)
+	if err != nil || resourceErr != nil || resourceURL.String() != u.String() || len(resource.Servers) == 0 || len(resource.Servers) > 16 {
 		return nil, false, fail(422, "MCP OAuth discovery is unavailable. Check the authentication mode.")
 	}
 	issuer := resource.Servers[0]

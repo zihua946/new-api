@@ -128,12 +128,33 @@ func MCPWriteServer(c *gin.Context) {
 }
 
 func MCPConnect(c *gin.Context) {
-	_, proof := mcpMutation(c, service.VerificationScopeMCPConnect)
-	if proof == nil {
+	identity, ok := middleware.GetSessionAuthIdentity(c)
+	if !ok {
+		c.AbortWithStatus(http.StatusUnauthorized)
+		return
+	}
+	if _, _, err := service.ValidateLoginSession(identity); err != nil {
+		c.AbortWithStatus(http.StatusUnauthorized)
 		return
 	}
 	var err error
 	defer func() { mcpAudit(c, c.GetInt("id"), "mcp.connection.change", err == nil) }()
+	if c.Request.Method == http.MethodPut {
+		var input struct {
+			Enabled *bool `json:"enabled"`
+		}
+		if decodeErr := common.DecodeJson(http.MaxBytesReader(c.Writer, c.Request.Body, mcpsvc.MaxBody), &input); decodeErr != nil || input.Enabled == nil || *input.Enabled {
+			err = &mcpsvc.Failure{Status: 400, Message: "Invalid MCP configuration."}
+		} else {
+			err = model.PauseMCPConnection(identity.UserID, c.Param("id"))
+		}
+		if err != nil {
+			mcpError(c, err)
+			return
+		}
+		common.ApiSuccess(c, nil)
+		return
+	}
 	if c.Request.Method == http.MethodDelete {
 		err = model.DisconnectMCPConnection(c.GetInt("id"), c.Param("id"))
 		if err != nil {
@@ -143,7 +164,7 @@ func MCPConnect(c *gin.Context) {
 		common.ApiSuccess(c, nil)
 		return
 	}
-	result, err := mcpsvc.StartConnection(c.Request.Context(), c.Param("id"), proof)
+	result, err := mcpsvc.StartConnection(c.Request.Context(), c.Param("id"), identity)
 	if err != nil {
 		mcpError(c, err)
 		return

@@ -47,6 +47,7 @@ import {
   mutationDigest,
   type MCPServer,
 } from './api'
+import { MCPConnectionControls } from './connection-controls'
 
 const ServerDialog = lazy(() =>
   import('./server-dialog').then((module) => ({ default: module.ServerDialog }))
@@ -86,9 +87,12 @@ export function MCPPage(props: { admin: boolean }) {
   })
   const mutation = useMutation({
     mutationFn: async (input: MutationInput) => {
+      if (!props.admin) {
+        return mutateServer(input.method, input.path, input.body)
+      }
       const digest = await mutationDigest(input.body)
       const proof = await verification.requestVerification({
-        scope: props.admin ? 'mcp.manage' : 'mcp.connect',
+        scope: 'mcp.manage',
         context: { target: `${input.method} ${input.path}`, digest },
       })
       if (!proof) return null
@@ -214,9 +218,15 @@ export function MCPPage(props: { admin: boolean }) {
                       {props.admin &&
                         (server.enabled ? t('Enabled') : t('Disabled'))}
                       {!props.admin &&
-                        (server.status === 'connected'
-                          ? t('Connected')
-                          : t('Not connected'))}
+                        server.status === 'connected' &&
+                        t('Connected')}
+                      {!props.admin &&
+                        server.status === 'paused' &&
+                        t('Disabled')}
+                      {!props.admin &&
+                        server.status !== 'connected' &&
+                        server.status !== 'paused' &&
+                        t('Not connected')}
                     </Badge>
                   </CardHeader>
                   <CardContent className='flex flex-col gap-3'>
@@ -260,29 +270,20 @@ export function MCPPage(props: { admin: boolean }) {
                         </>
                       ) : (
                         <>
-                          <Button
-                            disabled={pending}
-                            onClick={() =>
+                          <MCPConnectionControls
+                            server={server}
+                            pending={pending}
+                            onToggle={(checked) =>
                               void perform({
-                                method: 'POST',
+                                method: checked ? 'POST' : 'PUT',
                                 path: `/api/mcp/connections/${server.id}`,
-                                body: '{}',
+                                body: checked
+                                  ? '{}'
+                                  : JSON.stringify({ enabled: false }),
                               })
                             }
-                          >
-                            {server.status === 'connected'
-                              ? t('Reconnect')
-                              : t('Connect')}
-                          </Button>
-                          {server.status !== 'disconnected' && (
-                            <Button
-                              variant='outline'
-                              disabled={pending}
-                              onClick={() => setRemoving(server)}
-                            >
-                              {t('Disconnect')}
-                            </Button>
-                          )}
+                            onReset={() => setRemoving(server)}
+                          />
                           <CopyButton
                             variant='outline'
                             size='default'
@@ -371,12 +372,14 @@ export function MCPPage(props: { admin: boolean }) {
             if (!open && !pending) setRemoving(null)
           }}
           title={
-            props.admin ? t('Delete MCP server') : t('Disconnect MCP server')
+            props.admin ? t('Delete MCP server') : t('Reset MCP connection')
           }
           desc={
             props.admin
               ? t('This server will become unavailable to all users.')
-              : t('Your API keys will no longer be able to access this server.')
+              : t(
+                  'Reset removes your saved MCP credentials. You will need to authorize this server again.'
+                )
           }
           destructive
           isLoading={pending}
