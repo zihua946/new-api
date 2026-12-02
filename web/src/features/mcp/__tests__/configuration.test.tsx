@@ -200,7 +200,10 @@ test('the connection switch pauses without resetting, resumes saved credentials 
       onReset={onReset}
     />
   )
-  expect(toggle).toBeDisabled()
+  expect(toggle).toHaveAttribute('aria-disabled', 'true')
+  onToggle.mockClear()
+  await user.click(toggle)
+  expect(onToggle).not.toHaveBeenCalled()
   expect(screen.getByRole('button', { name: 'Reset' })).toBeDisabled()
 })
 
