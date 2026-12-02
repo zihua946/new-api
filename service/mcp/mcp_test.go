@@ -364,6 +364,13 @@ func TestMCPRefreshAndConfigurationValidation(t *testing.T) {
 
 func TestMCPSchemaIdempotenceAndUniqueConnections(t *testing.T) {
 	user, _ := fixture(t)
+	versionQuery := "SELECT version()"
+	if common.MainDatabaseType() == common.DatabaseTypeSQLite {
+		versionQuery = "SELECT sqlite_version()"
+	}
+	var version string
+	require.NoError(t, model.DB.Raw(versionQuery).Scan(&version).Error)
+	t.Logf("Database %s: %s", common.MainDatabaseType(), version)
 	server := addServer(t, "https://example.com/mcp", "none")
 	row, err := model.BeginMCPConnection(user.Id, server)
 	require.NoError(t, err)
