@@ -228,12 +228,24 @@ func validateClientManagement(client *OAuthClient, registration string) error {
 	if client.RegistrationURI == "" && client.RegistrationToken == "" {
 		return nil
 	}
-	target, err := endpoint(client.RegistrationURI)
+
 	origin, originErr := endpoint(registration)
-	if err != nil || originErr != nil || target.Scheme != origin.Scheme || !strings.EqualFold(target.Host, origin.Host) ||
+	target, err := url.Parse(client.RegistrationURI)
+	if err != nil || originErr != nil {
+		return fail(502, "Invalid MCP OAuth registration response.")
+	}
+	// Some authorization servers sit behind TLS termination and advertise their
+	// internal scheme. Upgrade only the exact registration authority; never send
+	// a management token over HTTP or rely on an HTTP redirect in production.
+	if target.Scheme == "http" && origin.Scheme == "https" && strings.EqualFold(target.Host, origin.Host) {
+		target.Scheme = "https"
+	}
+	target, err = endpoint(target.String())
+	if err != nil || target.Scheme != origin.Scheme || !strings.EqualFold(target.Host, origin.Host) ||
 		client.RegistrationToken == "" || len(client.RegistrationToken) > 8192 || strings.ContainsAny(client.RegistrationToken, " \r\n\t") {
 		return fail(502, "Invalid MCP OAuth registration response.")
 	}
+	client.RegistrationURI = target.String()
 	return nil
 }
 
