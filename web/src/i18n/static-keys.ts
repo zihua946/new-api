@@ -926,6 +926,10 @@ export const STATIC_I18N_KEYS = [
   'Created an access token',
   'Revoked an access token',
   'Renamed an access token',
+  // MCP audit templates.
+  'MCP server management',
+  'MCP connection change',
+  'MCP authorization callback',
   // Audit detail labels for access token grants and account operations.
   '{{count}} permissions',
   '{{count}} permissions are no longer available',
