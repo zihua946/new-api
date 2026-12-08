@@ -30,6 +30,7 @@ import type { ReactElement } from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import en from '@/i18n/locales/en.json'
 import zh from '@/i18n/locales/zh.json'
 import type { PermissionResourceDef } from '@/lib/admin-permissions'
 import { api } from '@/lib/api'
@@ -77,6 +78,28 @@ afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
+
+it.each([
+  ['mcp.server.manage', 'MCP server management', 'MCP 服务管理'],
+  ['mcp.connection.change', 'MCP connection change', 'MCP 连接变更'],
+  ['mcp.oauth.complete', 'MCP authorization callback', 'MCP 授权回调'],
+])(
+  'localizes MCP audit event %s after switching languages',
+  async (action, english, chinese) => {
+    const i18n = createInstance()
+    await i18n.init({ lng: 'en', resources: { en, zh } })
+    const log = {
+      ...entry,
+      category: 'security',
+      action,
+      content: action,
+      other: { op: { action, params: { server_id: 'server-1' } } },
+    }
+    expect(buildAuditDetails(log, i18n.t).summary).toBe(english)
+    await i18n.changeLanguage('zh')
+    expect(buildAuditDetails(log, i18n.t).summary).toBe(chinese)
+  }
+)
 
 it.each([
   [100, 'root'],
