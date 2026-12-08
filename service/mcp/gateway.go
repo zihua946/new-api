@@ -1,0 +1,253 @@
+package mcp
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"strings"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+)
+
+type sessionHandle struct {
+	Upstream string
+	Expires  int64
+}
+
+func Gateway(c *gin.Context) {
+	// A gateway URL selects a configured server; clients cannot supply a target.
+	if !AllowedOrigin(c.GetHeader("Origin")) {
+		GatewayError(c, fail(403, "MCP request origin is not allowed."))
+		return
+	}
+	if c.Request.URL.RawQuery != "" {
+		GatewayError(c, fail(400, "Invalid MCP gateway request."))
+		return
+	}
+	parts := strings.Fields(c.GetHeader("Authorization"))
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || len(parts[1]) > 512 {
+		GatewayError(c, fail(401, "A valid API key is required."))
+		return
+	}
+	key := strings.TrimPrefix(parts[1], "sk-")
+	user, err := authenticateGatewayUser(c, key)
+	if err != nil {
+		GatewayError(c, err)
+		return
+	}
+	c.Set("id", user.Id)
+	server, err := model.GetMCPServer(c.Param("id"))
+	if err != nil || !server.Enabled {
+		GatewayError(c, fail(404, "MCP server is unavailable."))
+		return
+	}
+	row, err := model.GetMCPConnection(user.Id, server.ID)
+	if err != nil || !row.Enabled || row.ServerRevision != server.Revision {
+		GatewayError(c, fail(403, "Authorize this MCP server in the marketplace first."))
+		return
+	}
+	accessToken, err := connectionToken(c.Request.Context(), row)
+	if err != nil {
+		GatewayError(c, err)
+		return
+	}
+	// Refresh can take time; revoke/configuration checks must be repeated before forwarding.
+	currentUser, err := authenticateGatewayUser(c, key)
+	if err != nil {
+		GatewayError(c, err)
+		return
+	}
+	if currentUser.Id != user.Id {
+		GatewayError(c, fail(403, "API key access is denied."))
+		return
+	}
+	currentServer, serverErr := model.GetMCPServer(server.ID)
+	current, connectionErr := model.GetMCPConnection(user.Id, server.ID)
+	if serverErr != nil || connectionErr != nil || !currentServer.Enabled || currentServer.Revision != server.Revision || !current.Enabled || current.Revision != row.Revision {
+		GatewayError(c, fail(403, "Authorize this MCP server again."))
+		return
+	}
+	target, err := endpoint(server.URL)
+	if err != nil {
+		GatewayError(c, err)
+		return
+	}
+	headers := make(map[string]string)
+	if server.HeadersCipher != "" {
+		if err = open(server.HeadersCipher, "headers:"+server.ID, &headers); err != nil {
+			GatewayError(c, err)
+			return
+		}
+	}
+	if accessToken != "" {
+		headers["Authorization"] = "Bearer " + accessToken
+	}
+	purpose := "session:" + server.ID + ":" + server.Revision + ":" + row.ID + ":" + row.Revision + ":" + model.AccessTokenFingerprint(key)
+	upstreamSession := ""
+	if raw := c.GetHeader("Mcp-Session-Id"); raw != "" {
+		var handle sessionHandle
+		if len(raw) > 16384 || open(raw, purpose, &handle) != nil || handle.Expires <= time.Now().Unix() {
+			GatewayError(c, fail(404, "MCP session expired. Initialize a new session."))
+			return
+		}
+		upstreamSession = handle.Upstream
+	}
+	if c.GetHeader("Last-Event-ID") != "" && upstreamSession == "" {
+		GatewayError(c, fail(400, "An MCP session is required to resume this stream."))
+		return
+	}
+	method := ""
+	if c.Request.Method == http.MethodPost {
+		body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, MaxBody))
+		if err != nil {
+			GatewayError(c, fail(413, "MCP request is too large."))
+			return
+		}
+		var envelope struct {
+			Version string          `json:"jsonrpc"`
+			ID      json.RawMessage `json:"id"`
+			Method  string          `json:"method"`
+			Params  struct {
+				Meta map[string]any `json:"_meta"`
+			} `json:"params"`
+		}
+		if common.Unmarshal(body, &envelope) != nil || envelope.Version != "2.0" {
+			GatewayError(c, fail(400, "Invalid MCP gateway request."))
+			return
+		}
+		method = envelope.Method
+		if len(envelope.ID) > 0 {
+			c.Set("mcp_rpc_id", envelope.ID)
+		}
+		if c.GetHeader("Mcp-Protocol-Version") == "2026-07-28" && (envelope.Params.Meta["io.modelcontextprotocol/protocolVersion"] != "2026-07-28" || c.GetHeader("Mcp-Method") != method) {
+			GatewayError(c, fail(400, "MCP request metadata does not match its headers."))
+			return
+		}
+		c.Request.Body = io.NopCloser(bytes.NewReader(body))
+	}
+	client := httpClient(time.Duration(server.Timeout) * time.Second)
+	defer client.CloseIdleConnections()
+	// Apply a deadline to ordinary operations, but not legacy GET streams or
+	// modern subscription streams. Streaming responses are flushed immediately.
+	ctx := c.Request.Context()
+	if c.Request.Method == http.MethodPost && method != "subscriptions/listen" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(server.Timeout)*time.Second)
+		defer cancel()
+	}
+	proxy := &httputil.ReverseProxy{
+		Transport: client.Transport, FlushInterval: -1,
+		Rewrite: func(request *httputil.ProxyRequest) {
+			request.Out.URL.Scheme, request.Out.URL.Host, request.Out.URL.Path, request.Out.URL.RawPath = target.Scheme, target.Host, target.Path, target.RawPath
+			request.Out.URL.RawQuery, request.Out.Host = target.RawQuery, target.Host
+			// Explicit protocol allowlist: never forward dashboard cookies, API
+			// keys, X-Forwarded-* or arbitrary client-supplied upstream credentials.
+			out := make(http.Header)
+			for name, values := range request.In.Header {
+				if name == "Content-Type" || name == "Accept" || name == "Mcp-Protocol-Version" || name == "Mcp-Method" || name == "Mcp-Name" || name == "Last-Event-Id" || strings.HasPrefix(name, "Mcp-Param-") {
+					out[name] = append([]string(nil), values...)
+				}
+			}
+			if upstreamSession != "" {
+				out.Set("Mcp-Session-Id", upstreamSession)
+			}
+			for name, value := range headers {
+				out.Set(name, value)
+			}
+			request.Out.Header = out
+		},
+		ModifyResponse: func(response *http.Response) error {
+			response.Header.Del("Set-Cookie")
+			response.Header.Del("Access-Control-Allow-Origin")
+			response.Header.Del("Access-Control-Allow-Credentials")
+			// Upstream OAuth belongs to the gateway, not the API-key caller.
+			if response.StatusCode == 401 || response.StatusCode == 403 {
+				response.Body.Close()
+				return fail(403, "Authorize this MCP server again.")
+			}
+			if response.StatusCode >= 300 && response.StatusCode < 400 {
+				response.Body.Close()
+				return fail(502, "MCP upstream redirects are not supported.")
+			}
+			response.Header.Del("WWW-Authenticate")
+			response.Header.Del("Location")
+			if raw := response.Header.Get("Mcp-Session-Id"); raw != "" {
+				if len(raw) > 4096 {
+					response.Body.Close()
+					return fail(502, "Invalid MCP session response.")
+				}
+				handle, err := seal(sessionHandle{Upstream: raw, Expires: time.Now().Add(24 * time.Hour).Unix()}, purpose)
+				if err != nil {
+					response.Body.Close()
+					return err
+				}
+				response.Header.Set("Mcp-Session-Id", handle)
+			}
+			response.Header.Set("Cache-Control", "no-store")
+			response.Header.Set("X-Accel-Buffering", "no")
+			return nil
+		},
+		ErrorHandler: func(_ http.ResponseWriter, _ *http.Request, err error) {
+			var failure *Failure
+			if errors.As(err, &failure) {
+				GatewayError(c, err)
+				return
+			}
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				GatewayError(c, fail(504, "MCP upstream request timed out."))
+				return
+			}
+			GatewayError(c, fail(502, "MCP upstream request failed."))
+		},
+	}
+	proxy.ServeHTTP(c.Writer, c.Request.WithContext(ctx))
+}
+
+func authenticateGatewayUser(c *gin.Context, key string) (*model.User, error) {
+	// Authenticate against live records without touching model billing/cache
+	// state. SQL errors must not print a usable API key in bound parameters.
+	token := &model.Token{}
+	err := model.DB.Session(&gorm.Session{Logger: model.DB.Logger.LogMode(logger.Silent)}).Where(map[string]any{"key": key}).First(token).Error
+	if err != nil || token.Status != common.TokenStatusEnabled || token.ExpiredTime != -1 && token.ExpiredTime <= time.Now().Unix() {
+		return nil, fail(401, "A valid API key is required.")
+	}
+	if allowed := token.GetIpLimits(); len(allowed) > 0 {
+		ip := net.ParseIP(c.ClientIP())
+		if ip == nil || !common.IsIpInCIDRList(ip, allowed) {
+			return nil, fail(403, "API key access is denied.")
+		}
+	}
+	user, err := model.GetUserById(token.UserId, false)
+	if err != nil || user.Status != common.UserStatusEnabled {
+		return nil, fail(403, "API key access is denied.")
+	}
+	return user, nil
+}
+
+func GatewayError(c *gin.Context, err error) {
+	status, message := http.StatusInternalServerError, "MCP gateway request failed."
+	var failure *Failure
+	if errors.As(err, &failure) {
+		status, message = failure.Status, failure.Message
+	}
+	if status == 401 {
+		c.Header("WWW-Authenticate", `Bearer realm="new-api-mcp"`)
+	}
+	if status == 503 {
+		c.Header("Retry-After", "2")
+	}
+	c.Header("Cache-Control", "no-store")
+	id, _ := c.Get("mcp_rpc_id")
+	c.AbortWithStatusJSON(status, gin.H{"jsonrpc": "2.0", "id": id, "error": gin.H{"code": -32000, "message": i18n.T(c, message)}})
+}

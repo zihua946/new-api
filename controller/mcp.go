@@ -1,0 +1,232 @@
+package controller
+
+import (
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
+	mcpsvc "github.com/QuantumNous/new-api/service/mcp"
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+)
+
+func mcpError(c *gin.Context, err error) {
+	status, message := 500, "MCP request failed."
+	var failure *mcpsvc.Failure
+	switch {
+	case errors.As(err, &failure):
+		status, message = failure.Status, failure.Message
+		if status < 400 || status > 599 {
+			status = 502
+		}
+	case errors.Is(err, model.ErrMCPConflict):
+		status, message = 409, err.Error()
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		status, message = 404, "MCP server is unavailable."
+	}
+	common.ApiErrorStatus(c, status, common.NewMessage(message))
+}
+
+func MCPList(c *gin.Context) {
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	page = min(max(page, 1), 100000)
+	search := c.Query("search")
+	if len(search) > 200 {
+		search = search[:200]
+	}
+	result, err := mcpsvc.ListServers(c.GetInt("id"), strings.HasSuffix(c.FullPath(), "/servers"), page, search)
+	if err != nil {
+		mcpError(c, err)
+		return
+	}
+	common.ApiSuccess(c, result)
+}
+
+// The proof binds to the exact bytes, method and target that are sent by the UI.
+func mcpMutation(c *gin.Context, scope string) ([]byte, *model.AuthFlowAuthorization) {
+	data, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, mcpsvc.MaxBody))
+	if err != nil {
+		mcpError(c, &mcpsvc.Failure{Status: 413, Message: "MCP request is too large."})
+		return nil, nil
+	}
+	digest := sha256.Sum256(data)
+	target := c.Request.Method + " " + c.Request.URL.Path
+	context, err := common.Marshal(map[string]string{"target": target, "digest": fmt.Sprintf("%x", digest)})
+	if err != nil {
+		mcpError(c, err)
+		return nil, nil
+	}
+	proof := middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: scope, Context: context})
+	return data, proof
+}
+
+func MCPWriteServer(c *gin.Context) {
+	data, proof := mcpMutation(c, service.VerificationScopeMCPManage)
+	if proof == nil {
+		return
+	}
+	var err error
+	defer func() { mcpAudit(c, c.GetInt("id"), "mcp.server.manage", err == nil) }()
+	if strings.HasSuffix(c.FullPath(), "/import") {
+		var rows []*model.MCPServer
+		rows, err = mcpsvc.ImportServers(data)
+		if err == nil {
+			err = mcpsvc.CreateServers(rows)
+		}
+		if err != nil {
+			mcpError(c, err)
+			return
+		}
+		common.ApiSuccess(c, gin.H{"count": len(rows)})
+		return
+	}
+	var input mcpsvc.ServerInput
+	if err = common.Unmarshal(data, &input); err != nil {
+		mcpError(c, &mcpsvc.Failure{Status: 400, Message: "Invalid MCP configuration."})
+		return
+	}
+	var existing *model.MCPServer
+	if c.Param("id") != "" {
+		existing, err = model.GetMCPServer(c.Param("id"))
+		if err != nil {
+			mcpError(c, err)
+			return
+		}
+		if existing.Revision != input.Revision {
+			err = model.ErrMCPConflict
+			mcpError(c, err)
+			return
+		}
+	}
+	if c.Request.Method == http.MethodDelete {
+		err = model.DeleteMCPServer(existing.ID, input.Revision)
+	} else {
+		var server *model.MCPServer
+		server, err = mcpsvc.NormalizeServer(input, existing)
+		if err == nil {
+			if existing == nil {
+				err = mcpsvc.CreateServers([]*model.MCPServer{server})
+			} else {
+				err = model.UpdateMCPServer(server, input.Revision)
+			}
+		}
+	}
+	if err != nil {
+		mcpError(c, err)
+		return
+	}
+	common.ApiSuccess(c, nil)
+}
+
+func MCPConnect(c *gin.Context) {
+	identity, ok := middleware.GetSessionAuthIdentity(c)
+	if !ok {
+		c.AbortWithStatus(http.StatusUnauthorized)
+		return
+	}
+	if _, _, err := service.ValidateLoginSession(identity); err != nil {
+		c.AbortWithStatus(http.StatusUnauthorized)
+		return
+	}
+	var err error
+	defer func() { mcpAudit(c, c.GetInt("id"), "mcp.connection.change", err == nil) }()
+	if c.Request.Method == http.MethodPut {
+		var input struct {
+			Enabled *bool `json:"enabled"`
+		}
+		if decodeErr := common.DecodeJson(http.MaxBytesReader(c.Writer, c.Request.Body, mcpsvc.MaxBody), &input); decodeErr != nil || input.Enabled == nil || *input.Enabled {
+			err = &mcpsvc.Failure{Status: 400, Message: "Invalid MCP configuration."}
+		} else {
+			err = model.PauseMCPConnection(identity.UserID, c.Param("id"))
+		}
+		if err != nil {
+			mcpError(c, err)
+			return
+		}
+		common.ApiSuccess(c, nil)
+		return
+	}
+	if c.Request.Method == http.MethodDelete {
+		err = model.DisconnectMCPConnection(c.GetInt("id"), c.Param("id"))
+		if err != nil {
+			mcpError(c, err)
+			return
+		}
+		common.ApiSuccess(c, nil)
+		return
+	}
+	result, err := mcpsvc.StartConnection(c.Request.Context(), c.Param("id"), identity)
+	if err != nil {
+		mcpError(c, err)
+		return
+	}
+	if result.State != "" {
+		base, _ := mcpsvc.PublicURL()
+		http.SetCookie(c.Writer, &http.Cookie{Name: mcpsvc.CookieName(result.State), Value: result.Cookie,
+			Path: "/api/mcp/oauth/callback/" + c.Param("id"), MaxAge: 600, HttpOnly: true, Secure: strings.HasPrefix(base, "https://"), SameSite: http.SameSiteLaxMode})
+	}
+	common.ApiSuccess(c, result)
+}
+
+func MCPOAuthCallback(c *gin.Context) {
+	c.Header("Referrer-Policy", "no-referrer")
+	query := c.Request.URL.Query()
+	for _, key := range []string{"state", "code", "iss", "error"} {
+		if len(query[key]) > 1 {
+			c.AbortWithStatus(http.StatusBadRequest)
+			return
+		}
+	}
+	state := query.Get("state")
+	cookie, _ := c.Cookie(mcpsvc.CookieName(state))
+	base, err := mcpsvc.PublicURL()
+	if err != nil {
+		mcpError(c, err)
+		return
+	}
+	http.SetCookie(c.Writer, &http.Cookie{Name: mcpsvc.CookieName(state), Value: "", Path: "/api/mcp/oauth/callback/" + c.Param("id"),
+		MaxAge: -1, HttpOnly: true, Secure: strings.HasPrefix(base, "https://"), SameSite: http.SameSiteLaxMode})
+	userID, err := mcpsvc.CompleteConnection(c.Request.Context(), c.Param("id"), state, cookie, query.Get("code"), query.Get("iss"), query.Get("error"))
+	mcpAudit(c, userID, "mcp.oauth.complete", err == nil)
+	result := "success"
+	if err != nil {
+		result = "failed"
+	}
+	c.Redirect(http.StatusSeeOther, base+"/mcp-marketplace?oauth="+result)
+}
+
+func MCPClientMetadata(c *gin.Context) {
+	server, err := model.GetMCPServer(c.Param("id"))
+	if err != nil || !server.Enabled {
+		c.AbortWithStatus(404)
+		return
+	}
+	metadata, err := mcpsvc.ClientMetadata(server.ID)
+	if err != nil {
+		mcpError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, metadata)
+}
+
+func mcpAudit(c *gin.Context, userID int, action string, success bool) {
+	common.SetContextKey(c, constant.ContextKeyAuditLogged, true)
+	role := c.GetInt("role")
+	if role == 0 && userID > 0 {
+		if user, err := model.GetUserById(userID, false); err == nil {
+			role = user.Role
+		}
+	}
+	model.RecordAuditLog(c, model.AuditLog{UserId: userID, ActorRole: role, Category: model.AuditCategorySecurity,
+		Action: action, Success: success, Content: action,
+		Other: model.AuditOther{Op: &model.AuditOperation{Action: action, Params: model.AuditFields{"server_id": c.Param("id")}}}})
+}

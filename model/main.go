@@ -345,6 +345,8 @@ func migrateDB() error {
 		&User{},
 		&UserSession{},
 		&AuthFlow{},
+		&MCPServer{},
+		&MCPUserConnection{},
 		&ExternalIdentityClaim{},
 		&PasskeyCredential{},
 		&Option{},
