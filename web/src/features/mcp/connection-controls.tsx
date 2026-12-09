@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
@@ -28,24 +29,29 @@ export function MCPConnectionControls(props: {
   pending: boolean
   onToggle: (enabled: boolean) => void
   onReset: () => void
+  showReset?: boolean
+  children?: ReactNode
 }) {
   const { t } = useTranslation()
   return (
     <div className='flex items-center gap-3'>
-      {props.server.has_connection && (
+      {(props.showReset ?? props.server.has_connection) && (
         <Button
-          variant='outline'
-          disabled={props.pending}
+          variant='secondary'
+          size='sm'
+          className='rounded-full'
+          disabled={props.pending || !props.server.enabled}
           onClick={props.onReset}
         >
           {t('Reset')}
         </Button>
       )}
+      {props.children}
       <Switch
         aria-label={`${t('Connect')}: ${props.server.name}`}
         checked={props.server.status === 'connected'}
-        disabled={props.pending}
-        className='data-checked:bg-emerald-500'
+        disabled={props.pending || !props.server.enabled}
+        className='data-checked:bg-success'
         onCheckedChange={(checked) => props.onToggle(checked)}
       />
     </div>

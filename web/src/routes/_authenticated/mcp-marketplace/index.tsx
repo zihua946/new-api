@@ -23,6 +23,8 @@ import { MCPPage } from '@/features/mcp'
 
 export const Route = createFileRoute('/_authenticated/mcp-marketplace/')({
   validateSearch: z.object({
+    tab: z.enum(['marketplace', 'mine']).optional().catch(undefined),
+    server: z.string().uuid().optional().catch(undefined),
     oauth: z.enum(['success', 'failed']).optional().catch(undefined),
   }),
   component: () => <MCPPage admin={false} />,

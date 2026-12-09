@@ -43,7 +43,14 @@ func MCPList(c *gin.Context) {
 	if len(search) > 200 {
 		search = search[:200]
 	}
-	result, err := mcpsvc.ListServers(c.GetInt("id"), strings.HasSuffix(c.FullPath(), "/servers"), page, search)
+	scope := "marketplace"
+	if strings.HasSuffix(c.FullPath(), "/servers") {
+		scope = "admin"
+	}
+	if strings.HasSuffix(c.FullPath(), "/connections") {
+		scope = "mine"
+	}
+	result, err := mcpsvc.ListServers(c.GetInt("id"), scope, page, search)
 	if err != nil {
 		mcpError(c, err)
 		return
@@ -70,7 +77,11 @@ func mcpMutation(c *gin.Context, scope string) ([]byte, *model.AuthFlowAuthoriza
 }
 
 func MCPWriteServer(c *gin.Context) {
-	data, proof := mcpMutation(c, service.VerificationScopeMCPManage)
+	ownerID, scope := 0, service.VerificationScopeMCPManage
+	if strings.Contains(c.FullPath(), "/personal") {
+		ownerID, scope = c.GetInt("id"), service.VerificationScopeMCPConnect
+	}
+	data, proof := mcpMutation(c, scope)
 	if proof == nil {
 		return
 	}
@@ -80,13 +91,20 @@ func MCPWriteServer(c *gin.Context) {
 		var rows []*model.MCPServer
 		rows, err = mcpsvc.ImportServers(data)
 		if err == nil {
+			for _, row := range rows {
+				row.OwnerUserID = ownerID
+			}
 			err = mcpsvc.CreateServers(rows)
 		}
 		if err != nil {
 			mcpError(c, err)
 			return
 		}
-		common.ApiSuccess(c, gin.H{"count": len(rows)})
+		ids := make([]string, 0, len(rows))
+		for _, row := range rows {
+			ids = append(ids, row.ID)
+		}
+		common.ApiSuccess(c, gin.H{"count": len(rows), "ids": ids})
 		return
 	}
 	var input mcpsvc.ServerInput
@@ -101,18 +119,29 @@ func MCPWriteServer(c *gin.Context) {
 			mcpError(c, err)
 			return
 		}
+		if existing.OwnerUserID != ownerID {
+			err = gorm.ErrRecordNotFound
+			mcpError(c, err)
+			return
+		}
 		if existing.Revision != input.Revision {
 			err = model.ErrMCPConflict
 			mcpError(c, err)
 			return
 		}
 	}
+	if ownerID != 0 {
+		input.AuthMode, input.Enabled, input.Client, input.Description = "auto", true, nil, ""
+	}
+	serverID := c.Param("id")
 	if c.Request.Method == http.MethodDelete {
 		err = model.DeleteMCPServer(existing.ID, input.Revision)
 	} else {
 		var server *model.MCPServer
 		server, err = mcpsvc.NormalizeServer(input, existing)
 		if err == nil {
+			server.OwnerUserID = ownerID
+			serverID = server.ID
 			if existing == nil {
 				err = mcpsvc.CreateServers([]*model.MCPServer{server})
 			} else {
@@ -124,7 +153,7 @@ func MCPWriteServer(c *gin.Context) {
 		mcpError(c, err)
 		return
 	}
-	common.ApiSuccess(c, nil)
+	common.ApiSuccess(c, gin.H{"id": serverID})
 }
 
 func MCPConnect(c *gin.Context) {
@@ -137,8 +166,18 @@ func MCPConnect(c *gin.Context) {
 		c.AbortWithStatus(http.StatusUnauthorized)
 		return
 	}
-	var err error
+	_, err := model.GetMCPServerForUser(c.Param("id"), identity.UserID)
+	if err != nil {
+		mcpError(c, err)
+		return
+	}
 	defer func() { mcpAudit(c, c.GetInt("id"), "mcp.connection.change", err == nil) }()
+	if strings.HasSuffix(c.FullPath(), "/reset") {
+		if err = model.DisconnectMCPConnection(identity.UserID, c.Param("id")); err != nil {
+			mcpError(c, err)
+			return
+		}
+	}
 	if c.Request.Method == http.MethodPut {
 		var input struct {
 			Enabled *bool `json:"enabled"`
@@ -201,7 +240,54 @@ func MCPOAuthCallback(c *gin.Context) {
 	if err != nil {
 		result = "failed"
 	}
-	c.Redirect(http.StatusSeeOther, base+"/mcp-marketplace?oauth="+result)
+	c.Redirect(http.StatusSeeOther, base+"/mcp-marketplace?tab=mine&oauth="+result+"&server="+c.Param("id"))
+}
+
+func MCPServerDetails(c *gin.Context) {
+	ownerID := 0
+	if strings.Contains(c.FullPath(), "/personal/") {
+		ownerID = c.GetInt("id")
+	}
+	view, err := mcpsvc.ServerDetails(c.Param("id"), ownerID)
+	if err != nil {
+		mcpError(c, err)
+		return
+	}
+	common.ApiSuccess(c, view)
+}
+
+func MCPMembership(c *gin.Context) {
+	server, err := model.GetMCPServerForUser(c.Param("id"), c.GetInt("id"))
+	if err == nil && server.OwnerUserID != 0 {
+		err = gorm.ErrRecordNotFound
+	}
+	if err == nil {
+		if c.Request.Method == http.MethodDelete {
+			err = model.RemoveMCPConnection(c.GetInt("id"), server.ID)
+		} else {
+			_, err = model.AddMCPConnection(c.GetInt("id"), server.ID)
+		}
+	}
+	mcpAudit(c, c.GetInt("id"), "mcp.membership.change", err == nil)
+	if err != nil {
+		mcpError(c, err)
+		return
+	}
+	common.ApiSuccess(c, nil)
+}
+
+func MCPCheck(c *gin.Context) {
+	identity, ok := middleware.GetSessionAuthIdentity(c)
+	if !ok {
+		c.AbortWithStatus(http.StatusUnauthorized)
+		return
+	}
+	err := mcpsvc.CheckConnection(c.Request.Context(), c.Param("id"), identity)
+	if err != nil {
+		mcpError(c, err)
+		return
+	}
+	common.ApiSuccess(c, nil)
 }
 
 func MCPClientMetadata(c *gin.Context) {

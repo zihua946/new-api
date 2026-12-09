@@ -24,7 +24,21 @@ export interface MCPServer {
   name: string
   type: string
   gateway_url: string
-  status: 'connected' | 'disconnected' | 'reauthorize' | 'paused'
+  status:
+    | 'connected'
+    | 'disconnected'
+    | 'reauthorize'
+    | 'paused'
+    | 'unavailable'
+  source?: 'marketplace' | 'personal'
+  description?: string
+  authorization_status?:
+    | 'not_required'
+    | 'unauthorized'
+    | 'authorized'
+    | 'reauthorize'
+  check_status?: 'unknown' | 'ok' | 'error'
+  header_names?: string[]
   enabled: boolean
   url?: string
   auth_mode?: string
@@ -38,17 +52,20 @@ export interface MCPServer {
 export interface MCPPage {
   items: MCPServer[]
   total: number
+  mine_total: number
 }
 
 export async function listServers(
   admin: boolean,
   page: number,
-  search: string
+  search: string,
+  mine = false
 ): Promise<MCPPage> {
-  const response = await api.get(
-    `/api/mcp/${admin ? 'servers' : 'marketplace'}`,
-    { params: { page, search } }
-  )
+  let resource = mine ? 'connections' : 'marketplace'
+  if (admin) resource = 'servers'
+  const response = await api.get(`/api/mcp/${resource}`, {
+    params: { page, search },
+  })
   return requireServerSuccess(response.data).data
 }
 
@@ -67,7 +84,7 @@ export async function mutateServer(
   path: string,
   body: string,
   proof?: string
-): Promise<{ authorization_url?: string }> {
+): Promise<{ authorization_url?: string; id?: string; ids?: string[] }> {
   const response = await api.request({
     method,
     url: path,
@@ -80,4 +97,14 @@ export async function mutateServer(
     },
   })
   return requireServerSuccess(response.data).data ?? {}
+}
+
+export async function serverDetails(
+  id: string,
+  admin: boolean
+): Promise<MCPServer> {
+  const response = await api.get(
+    `/api/mcp/${admin ? 'servers' : 'personal'}/${id}`
+  )
+  return requireServerSuccess(response.data).data
 }

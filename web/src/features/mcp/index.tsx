@@ -48,9 +48,15 @@ import {
   type MCPServer,
 } from './api'
 import { MCPConnectionControls } from './connection-controls'
+import { MarketplacePage } from './marketplace-page'
 
 const ServerDialog = lazy(() =>
   import('./server-dialog').then((module) => ({ default: module.ServerDialog }))
+)
+const EditServerDialog = lazy(() =>
+  import('./server-dialog').then((module) => ({
+    default: module.EditServerDialog,
+  }))
 )
 const ImportDialog = lazy(() =>
   import('./server-dialog').then((module) => ({ default: module.ImportDialog }))
@@ -63,6 +69,10 @@ interface MutationInput {
 }
 
 export function MCPPage(props: { admin: boolean }) {
+  return props.admin ? <AdministrationMCPPage admin /> : <MarketplacePage />
+}
+
+function AdministrationMCPPage(props: { admin: boolean }) {
   const { t } = useTranslation()
   const { status, loading } = useStatus()
   const navigate = useNavigate()
@@ -333,19 +343,32 @@ export function MCPPage(props: { admin: boolean }) {
           </>
         )}
         <Suspense fallback={<LoadingState />}>
-          {editing && (
+          {editing === 'new' && (
             <ServerDialog
-              server={editing === 'new' ? undefined : editing}
+              admin
               hidden={verification.isActive}
               pending={pending}
               onClose={() => setEditing(null)}
               onSave={(value) =>
                 perform({
-                  method: editing === 'new' ? 'POST' : 'PUT',
-                  path:
-                    editing === 'new'
-                      ? '/api/mcp/servers'
-                      : `/api/mcp/servers/${editing.id}`,
+                  method: 'POST',
+                  path: '/api/mcp/servers',
+                  body: JSON.stringify(value),
+                })
+              }
+            />
+          )}
+          {editing && editing !== 'new' && (
+            <EditServerDialog
+              admin
+              id={editing.id}
+              hidden={verification.isActive}
+              pending={pending}
+              onClose={() => setEditing(null)}
+              onSave={(value) =>
+                perform({
+                  method: 'PUT',
+                  path: `/api/mcp/servers/${editing.id}`,
                   body: JSON.stringify(value),
                 })
               }

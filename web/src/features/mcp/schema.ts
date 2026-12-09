@@ -24,6 +24,9 @@ export const serverSchema = z.object({
     .trim()
     .min(1, 'MCP server name must contain 1 to 200 characters.')
     .max(200, 'MCP server name must contain 1 to 200 characters.'),
+  description: z
+    .string()
+    .max(500, 'MCP description must not exceed 500 characters.'),
   url: z
     .url('Invalid MCP endpoint.')
     .refine((value) => /^https?:\/\//.test(value), 'Invalid MCP endpoint.'),
@@ -74,4 +77,36 @@ export function importServerNames(value: string): string[] {
     )
   }
   return names
+}
+
+export function parseHeaders(value: string): string {
+  const text = value.trim()
+  if (!text) return '{}'
+  let entries: [string, string][]
+  if (text.startsWith('{')) {
+    entries = Object.entries(
+      z.record(z.string(), z.string()).parse(JSON.parse(text))
+    )
+  } else {
+    entries = text
+      .split(/\r?\n/)
+      .filter((line) => line.trim())
+      .map((line) => {
+        const colon = line.indexOf(':')
+        if (colon < 1) throw new Error('Invalid MCP headers.')
+        return [line.slice(0, colon).trim(), line.slice(colon + 1).trim()]
+      })
+  }
+  const names = new Set<string>()
+  for (const [name, headerValue] of entries) {
+    if (
+      !/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name) ||
+      /[\r\n]/.test(headerValue) ||
+      names.has(name.toLowerCase())
+    ) {
+      throw new Error('Invalid MCP headers.')
+    }
+    names.add(name.toLowerCase())
+  }
+  return JSON.stringify(Object.fromEntries(entries), null, 2)
 }

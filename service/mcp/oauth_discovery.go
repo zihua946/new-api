@@ -3,6 +3,7 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -104,37 +105,45 @@ func discover(ctx context.Context, server *model.MCPServer) (*discovery, bool, e
 	if err != nil {
 		return nil, false, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(server.Timeout)*time.Second)
 	defer cancel()
-	body := `{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"new-api","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}}}`
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, strings.NewReader(body))
-	if err != nil {
-		return nil, false, err
-	}
+	headers := make(http.Header)
 	if server.HeadersCipher != "" {
-		var headers map[string]string
-		if err = open(server.HeadersCipher, "headers:"+server.ID, &headers); err != nil {
+		var saved map[string]string
+		if err = open(server.HeadersCipher, "headers:"+server.ID, &saved); err != nil {
 			return nil, false, err
 		}
-		for name, value := range headers {
-			req.Header.Set(name, value)
+		for name, value := range saved {
+			headers.Set(name, value)
 		}
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json, text/event-stream")
-	req.Header.Set("Mcp-Protocol-Version", "2026-07-28")
-	req.Header.Set("Mcp-Method", "server/discover")
-	client := httpClient(15 * time.Second)
+	headers.Set("Mcp-Protocol-Version", "2026-07-28")
+	headers.Set("Mcp-Method", "server/discover")
+	client := httpClient(time.Duration(server.Timeout) * time.Second)
 	defer client.CloseIdleConnections()
-	response, err := client.Do(req)
-	if err != nil {
-		return nil, false, fail(502, "MCP server discovery failed.")
+	responseHeaders, reply, probeErr := probeCall(ctx, client, server.URL, headers, `{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"new-api","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}}}`)
+	var failure *Failure
+	legacy := errors.As(probeErr, &failure) && (failure.Status == 400 || failure.Status == 404 || failure.Status == 405)
+	if legacy || reply != nil && reply.Error != nil && reply.Error.Code == -32601 {
+		headers.Set("Mcp-Protocol-Version", "2025-11-25")
+		headers.Set("Mcp-Method", "initialize")
+		responseHeaders, _, probeErr = probeCall(ctx, client, server.URL, headers, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"new-api","version":"1"}}}`)
+		if session := responseHeaders.Get("Mcp-Session-Id"); session != "" && len(session) <= 4096 {
+			request, requestErr := http.NewRequestWithContext(ctx, http.MethodDelete, server.URL, nil)
+			if requestErr == nil {
+				request.Header = headers.Clone()
+				request.Header.Del("Mcp-Method")
+				request.Header.Set("Mcp-Session-Id", session)
+				if response, requestErr := client.Do(request); requestErr == nil {
+					response.Body.Close()
+				}
+			}
+		}
 	}
-	response.Body.Close()
-	if response.StatusCode >= 200 && response.StatusCode < 300 && server.AuthMode == "auto" {
+	if probeErr == nil && server.AuthMode == "auto" {
 		return nil, false, nil
 	}
-	params := bearerParameters(response.Header.Values("WWW-Authenticate"))
+	params := bearerParameters(responseHeaders.Values("WWW-Authenticate"))
 	// A 400 from a legacy server does not prove that it is public. Only a
 	// successful probe, or an explicitly selected mode, may enable without OAuth.
 	origin := u.Scheme + "://" + u.Host

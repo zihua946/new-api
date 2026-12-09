@@ -22,7 +22,12 @@ import { expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 
-import { listServers, mutateServer, mutationDigest } from '../api'
+import {
+  listServers,
+  mutateServer,
+  mutationDigest,
+  serverDetails,
+} from '../api'
 
 test('failed business responses reject both marketplace queries and mutations', async () => {
   vi.spyOn(api, 'get').mockResolvedValue({
@@ -80,4 +85,16 @@ test('marketplace connection mutations send CSRF headers without a password proo
       headers: { 'Content-Type': 'application/json', 'X-MCP-Request': '1' },
     })
   )
+})
+
+test('my servers and personal details use separate owner-scoped endpoints', async () => {
+  const get = vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { items: [], total: 0, mine_total: 0 } },
+  })
+  await listServers(false, 2, 'Tools', true)
+  expect(get).toHaveBeenLastCalledWith('/api/mcp/connections', {
+    params: { page: 2, search: 'Tools' },
+  })
+  await serverDetails('personal', false)
+  expect(get).toHaveBeenLastCalledWith('/api/mcp/personal/personal')
 })

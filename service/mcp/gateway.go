@@ -47,7 +47,7 @@ func Gateway(c *gin.Context) {
 		return
 	}
 	c.Set("id", user.Id)
-	server, err := model.GetMCPServer(c.Param("id"))
+	server, err := model.GetMCPServerForUser(c.Param("id"), user.Id)
 	if err != nil || !server.Enabled {
 		GatewayError(c, fail(404, "MCP server is unavailable."))
 		return
@@ -72,7 +72,7 @@ func Gateway(c *gin.Context) {
 		GatewayError(c, fail(403, "API key access is denied."))
 		return
 	}
-	currentServer, serverErr := model.GetMCPServer(server.ID)
+	currentServer, serverErr := model.GetMCPServerForUser(server.ID, user.Id)
 	current, connectionErr := model.GetMCPConnection(user.Id, server.ID)
 	if serverErr != nil || connectionErr != nil || !currentServer.Enabled || currentServer.Revision != server.Revision || !current.Enabled || current.Revision != row.Revision {
 		GatewayError(c, fail(403, "Authorize this MCP server again."))

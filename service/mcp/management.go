@@ -15,56 +15,73 @@ import (
 )
 
 type ServerInput struct {
-	Name     string             `json:"name"`
-	Type     string             `json:"type"`
-	URL      string             `json:"url"`
-	AuthMode string             `json:"auth_mode"`
-	Timeout  int                `json:"timeout"`
-	Enabled  bool               `json:"enabled"`
-	Revision string             `json:"revision"`
-	Headers  *map[string]string `json:"headers"`
-	Client   *OAuthClient       `json:"oauth_client"`
+	Name        string             `json:"name"`
+	Description string             `json:"description"`
+	Type        string             `json:"type"`
+	URL         string             `json:"url"`
+	AuthMode    string             `json:"auth_mode"`
+	Timeout     int                `json:"timeout"`
+	Enabled     bool               `json:"enabled"`
+	Revision    string             `json:"revision"`
+	Headers     *map[string]string `json:"headers"`
+	Client      *OAuthClient       `json:"oauth_client"`
 }
 
 type ServerView struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	Type          string `json:"type"`
-	GatewayURL    string `json:"gateway_url"`
-	Status        string `json:"status"`
-	URL           string `json:"url,omitempty"`
-	AuthMode      string `json:"auth_mode,omitempty"`
-	Timeout       int    `json:"timeout,omitempty"`
-	Enabled       bool   `json:"enabled"`
-	Revision      string `json:"revision,omitempty"`
-	HasHeaders    bool   `json:"has_headers"`
-	HasConnection bool   `json:"has_connection"`
-	HasClient     bool   `json:"has_client"`
+	ID                  string   `json:"id"`
+	Source              string   `json:"source"`
+	Description         string   `json:"description"`
+	AuthorizationStatus string   `json:"authorization_status"`
+	CheckStatus         string   `json:"check_status"`
+	HeaderNames         []string `json:"header_names,omitempty"`
+	Name                string   `json:"name"`
+	Type                string   `json:"type"`
+	GatewayURL          string   `json:"gateway_url"`
+	Status              string   `json:"status"`
+	URL                 string   `json:"url,omitempty"`
+	AuthMode            string   `json:"auth_mode,omitempty"`
+	Timeout             int      `json:"timeout,omitempty"`
+	Enabled             bool     `json:"enabled"`
+	Revision            string   `json:"revision,omitempty"`
+	HasHeaders          bool     `json:"has_headers"`
+	HasConnection       bool     `json:"has_connection"`
+	HasClient           bool     `json:"has_client"`
 }
 
 type ServerPage struct {
-	Items []ServerView `json:"items"`
-	Total int64        `json:"total"`
+	Items     []ServerView `json:"items"`
+	Total     int64        `json:"total"`
+	MineTotal int64        `json:"mine_total"`
 }
 
-func ListServers(userID int, admin bool, page int, search string) (*ServerPage, error) {
+func ListServers(userID int, scope string, page int, search string) (*ServerPage, error) {
 	base, err := PublicURL()
 	if err != nil {
 		return nil, err
 	}
 	query := model.DB.Model(&model.MCPServer{})
-	if !admin {
-		query = query.Where("enabled = ?", true)
+	membership := model.DB.Model(&model.MCPUserConnection{}).Select("server_id").Where("user_id = ?", userID)
+	mine := model.DB.Model(&model.MCPServer{}).Where("id IN (?) AND (owner_user_id = 0 OR owner_user_id = ?)", membership, userID)
+	switch scope {
+	case "mine":
+		query = mine.Session(&gorm.Session{})
+	case "admin":
+		query = query.Where("owner_user_id = 0")
+	default:
+		query = query.Where("owner_user_id = 0 AND enabled = ?", true)
 	}
 	if search != "" {
 		query = query.Where("name LIKE ?", "%"+search+"%")
 	}
 	result := &ServerPage{Items: []ServerView{}}
+	if err = mine.Count(&result.MineTotal).Error; err != nil {
+		return nil, err
+	}
 	if err = query.Count(&result.Total).Error; err != nil {
 		return nil, err
 	}
 	var servers []model.MCPServer
-	if err = query.Order("created_at DESC, id").Offset((page - 1) * 50).Limit(50).Find(&servers).Error; err != nil {
+	if err = query.Order("owner_user_id DESC, created_at DESC, id").Offset((page - 1) * 50).Limit(50).Find(&servers).Error; err != nil {
 		return nil, err
 	}
 	ids := make([]string, 0, len(servers))
@@ -72,44 +89,101 @@ func ListServers(userID int, admin bool, page int, search string) (*ServerPage, 
 		ids = append(ids, server.ID)
 	}
 	var connections []model.MCPUserConnection
-	if len(ids) > 0 && !admin {
+	if len(ids) > 0 && scope != "admin" {
 		if err = model.DB.Where("user_id = ? AND server_id IN ?", userID, ids).Find(&connections).Error; err != nil {
 			return nil, err
 		}
 	}
-	byServer := make(map[string]model.MCPUserConnection, len(connections))
-	for _, row := range connections {
-		byServer[row.ServerID] = row
+	byServer := make(map[string]*model.MCPUserConnection, len(connections))
+	for i := range connections {
+		byServer[connections[i].ServerID] = &connections[i]
 	}
-	for _, server := range servers {
-		view := ServerView{ID: server.ID, Name: server.Name, Type: "streamable-http", GatewayURL: base + "/mcp/" + server.ID, Enabled: server.Enabled, Status: "disconnected"}
-		if row, ok := byServer[server.ID]; ok && (row.Enabled || row.GrantCipher != "") {
-			view.HasConnection = true
-			view.Status = "paused"
-			if row.Enabled {
-				view.Status = "connected"
-			}
-			if row.ServerRevision != server.Revision {
-				view.Status = "reauthorize"
-			}
-			if row.GrantCipher != "" {
-				var grant OAuthGrant
-				if open(row.GrantCipher, "grant:"+row.ID, &grant) != nil || grant.AccessToken == "" || grant.ExpiresAt > 0 && grant.ExpiresAt <= time.Now().Unix() && grant.RefreshToken == "" {
-					view.Status = "reauthorize"
-				}
-			}
-		}
-		if admin {
-			view.URL, view.AuthMode, view.Timeout, view.Revision = server.URL, server.AuthMode, server.Timeout, server.Revision
-			view.HasHeaders, view.HasClient = server.HeadersCipher != "", server.ClientCipher != ""
+	for i := range servers {
+		view := serverView(&servers[i], byServer[servers[i].ID], base)
+		if scope == "admin" || servers[i].OwnerUserID == userID {
+			view.URL, view.AuthMode, view.Timeout, view.Revision = servers[i].URL, servers[i].AuthMode, servers[i].Timeout, servers[i].Revision
+			view.HasHeaders, view.HasClient = servers[i].HeadersCipher != "", servers[i].ClientCipher != ""
 		}
 		result.Items = append(result.Items, view)
 	}
 	return result, nil
 }
 
+func serverView(server *model.MCPServer, row *model.MCPUserConnection, base string) ServerView {
+	view := ServerView{ID: server.ID, Name: server.Name, Description: server.Description, Source: "marketplace", Type: "streamable-http", GatewayURL: base + "/mcp/" + server.ID,
+		Enabled: server.Enabled, Status: "disconnected", AuthorizationStatus: "unauthorized", CheckStatus: "unknown"}
+	if server.OwnerUserID != 0 {
+		view.Source = "personal"
+	}
+	if row != nil {
+		view.HasConnection = true
+		if row.CheckedAt > 0 {
+			view.CheckStatus = "ok"
+			if row.CheckError != "" {
+				view.CheckStatus = "error"
+			}
+		}
+		if row.AuthStatus == "none" || row.AuthStatus == "" && row.Enabled && row.GrantCipher == "" {
+			view.AuthorizationStatus = "not_required"
+		}
+		if row.GrantCipher != "" {
+			view.AuthorizationStatus = "authorized"
+			var grant OAuthGrant
+			if open(row.GrantCipher, "grant:"+row.ID, &grant) != nil || grant.AccessToken == "" || grant.ExpiresAt > 0 && grant.ExpiresAt <= time.Now().Unix() && grant.RefreshToken == "" {
+				view.AuthorizationStatus = "reauthorize"
+			}
+		}
+		if row.ServerRevision != server.Revision {
+			view.AuthorizationStatus, view.CheckStatus = "reauthorize", "unknown"
+		}
+		if view.AuthorizationStatus == "authorized" || view.AuthorizationStatus == "not_required" {
+			view.Status = "paused"
+			if row.Enabled {
+				view.Status = "connected"
+			}
+		}
+		if view.AuthorizationStatus == "reauthorize" {
+			view.Status = "reauthorize"
+		}
+	}
+	if !server.Enabled {
+		view.Status = "unavailable"
+	}
+	return view
+}
+
+// ownerID is zero for the administrator's catalog, or the authenticated owner.
+func ServerDetails(id string, ownerID int) (*ServerView, error) {
+	server, err := model.GetMCPServer(id)
+	if err != nil || server.OwnerUserID != ownerID {
+		return nil, gorm.ErrRecordNotFound
+	}
+	base, err := PublicURL()
+	if err != nil {
+		return nil, err
+	}
+	view := serverView(server, nil, base)
+	view.URL, view.AuthMode, view.Timeout, view.Revision = server.URL, server.AuthMode, server.Timeout, server.Revision
+	view.HasHeaders, view.HasClient = server.HeadersCipher != "", server.ClientCipher != ""
+	if server.HeadersCipher != "" {
+		var headers map[string]string
+		if err = open(server.HeadersCipher, "headers:"+server.ID, &headers); err != nil {
+			return nil, err
+		}
+		for name := range headers {
+			view.HeaderNames = append(view.HeaderNames, name)
+		}
+		slices.Sort(view.HeaderNames)
+	}
+	return &view, nil
+}
+
 func NormalizeServer(input ServerInput, existing *model.MCPServer) (*model.MCPServer, error) {
 	input.Name, input.URL = strings.TrimSpace(input.Name), strings.TrimSpace(input.URL)
+	input.Description = strings.TrimSpace(input.Description)
+	if utf8.RuneCountInString(input.Description) > 500 {
+		return nil, fail(400, "MCP description must not exceed 500 characters.")
+	}
 	if input.Name == "" || utf8.RuneCountInString(input.Name) > 200 {
 		return nil, fail(400, "MCP server name must contain 1 to 200 characters.")
 	}
@@ -139,6 +213,7 @@ func NormalizeServer(input ServerInput, existing *model.MCPServer) (*model.MCPSe
 		server.HeadersCipher, server.ClientCipher = "", ""
 	}
 	server.Name, server.URL, server.AuthMode, server.Timeout, server.Enabled = input.Name, input.URL, input.AuthMode, input.Timeout, input.Enabled
+	server.Description = input.Description
 	server.Revision = uuid.NewString()
 	if input.Headers != nil {
 		headers := make(map[string]string)
@@ -214,9 +289,7 @@ func ImportServers(data []byte) ([]*model.MCPServer, error) {
 			return nil, fail(400, "Invalid MCP configuration.")
 		}
 		input.Name, input.Enabled = name, true
-		if input.Headers != nil && len(*input.Headers) > 0 {
-			input.AuthMode = "headers"
-		}
+
 		row, err := NormalizeServer(input, nil)
 		if err != nil {
 			return nil, err
@@ -227,5 +300,19 @@ func ImportServers(data []byte) ([]*model.MCPServer, error) {
 }
 
 func CreateServers(rows []*model.MCPServer) error {
-	return model.DB.Transaction(func(tx *gorm.DB) error { return tx.Create(&rows).Error })
+	return model.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&rows).Error; err != nil {
+			return err
+		}
+		for _, server := range rows {
+			if server.OwnerUserID == 0 {
+				continue
+			}
+			row := model.MCPUserConnection{ID: uuid.NewString(), UserID: server.OwnerUserID, ServerID: server.ID, ServerRevision: server.Revision, Revision: uuid.NewString()}
+			if err := tx.Create(&row).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }

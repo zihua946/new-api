@@ -21,7 +21,8 @@ import userEvent from '@testing-library/user-event'
 import { expect, test, vi } from 'vitest'
 
 import { MCPConnectionControls } from '../connection-controls'
-import { importServerNames } from '../schema'
+import { importServerNames, parseHeaders } from '../schema'
+import { ServerCard } from '../server-card'
 import { ImportDialog, ServerDialog } from '../server-dialog'
 
 test('creating a server rejects missing fields and submits the entered remote configuration', async () => {
@@ -43,7 +44,7 @@ test('creating a server rejects missing fields and submits the entered remote co
       name: 'Configure or replace OAuth client',
     })
   ).not.toBeInTheDocument()
-  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await user.click(screen.getByRole('button', { name: 'Add' }))
   expect(await screen.findAllByRole('alert')).toHaveLength(2)
   expect(onSave).not.toHaveBeenCalled()
   expect(screen.getByRole('textbox', { name: 'Server name' })).toHaveAttribute(
@@ -58,7 +59,7 @@ test('creating a server rejects missing fields and submits the entered remote co
     screen.getByRole('textbox', { name: 'Server URL' }),
     'https://example.com/mcp'
   )
-  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await user.click(screen.getByRole('button', { name: 'Add' }))
   await waitFor(() =>
     expect(onSave).toHaveBeenCalledWith({
       name: 'Credit',
@@ -230,4 +231,188 @@ test('a server without a saved connection offers a switch but no reset action', 
   expect(
     screen.queryByRole('button', { name: 'Reset' })
   ).not.toBeInTheDocument()
+})
+
+test('a blank timeout uses sixty seconds and editing previews current values without saved secrets', async () => {
+  const user = userEvent.setup()
+  const onSave = vi.fn().mockResolvedValue(undefined)
+  render(
+    <ServerDialog
+      hidden={false}
+      pending={false}
+      onClose={vi.fn()}
+      onSave={onSave}
+      server={{
+        id: 'personal',
+        name: 'My tools',
+        source: 'personal',
+        url: 'https://example.com/mcp',
+        type: 'streamable-http',
+        timeout: 120,
+        revision: 'latest',
+        enabled: true,
+        status: 'connected',
+        gateway_url: '/mcp/personal',
+        has_headers: true,
+        has_client: false,
+        header_names: ['Authorization'],
+      }}
+    />
+  )
+  expect(screen.getByRole('textbox', { name: 'Server name' })).toHaveValue(
+    'My tools'
+  )
+  expect(
+    screen.getByRole('textbox', { name: 'Saved header value' })
+  ).toHaveValue('••••••••')
+  await user.clear(
+    screen.getByRole('spinbutton', { name: 'Timeout (seconds)' })
+  )
+  await user.clear(screen.getByRole('textbox', { name: 'Server URL' }))
+  await user.type(
+    screen.getByRole('textbox', { name: 'Server URL' }),
+    'https://example.com/updated'
+  )
+  expect(screen.getByLabelText('JSON preview')).toHaveTextContent(
+    'https://example.com/updated'
+  )
+  expect(screen.getByLabelText('JSON preview')).not.toHaveTextContent(
+    '••••••••'
+  )
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        timeout: 60,
+        revision: 'latest',
+        url: 'https://example.com/updated',
+      })
+    )
+  )
+  expect(onSave.mock.calls[0][0]).not.toHaveProperty('headers')
+})
+
+test('header rows reject duplicate names before submission and explicit clearing submits an empty object', async () => {
+  const user = userEvent.setup()
+  const onSave = vi.fn().mockResolvedValue(undefined)
+  render(
+    <ServerDialog
+      hidden={false}
+      pending={false}
+      onClose={vi.fn()}
+      onSave={onSave}
+      server={{
+        id: 'personal',
+        name: 'Tools',
+        url: 'https://example.com/mcp',
+        type: 'streamable-http',
+        timeout: 60,
+        revision: 'latest',
+        enabled: true,
+        status: 'connected',
+        gateway_url: '/mcp/personal',
+        has_headers: true,
+        has_client: false,
+      }}
+    />
+  )
+  await user.click(screen.getByRole('button', { name: 'Clear saved headers' }))
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() =>
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({ headers: {} })
+    )
+  )
+  await user.type(
+    screen.getByRole('textbox', { name: 'Header name' }),
+    'Authorization'
+  )
+  await user.type(
+    screen.getByRole('textbox', { name: 'Header value' }),
+    'Bearer new'
+  )
+  await user.click(screen.getByRole('button', { name: 'Add Header' }))
+  await user.type(
+    screen.getAllByRole('textbox', { name: 'Header name' })[1],
+    'authorization'
+  )
+  expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+  expect(screen.getByRole('alert')).toHaveTextContent(
+    'Header names must be unique'
+  )
+})
+
+test('header paste accepts JSON and line pairs while rejecting duplicate names and invalid values', () => {
+  expect(
+    JSON.parse(parseHeaders('Authorization: Bearer token\nX-Client: office'))
+  ).toEqual({ Authorization: 'Bearer token', 'X-Client': 'office' })
+  expect(JSON.parse(parseHeaders('{"X-Key":"abc"}'))).toEqual({
+    'X-Key': 'abc',
+  })
+  for (const text of [
+    'Authorization: a\nauthorization: b',
+    'missing colon',
+    '{"X-Key":123}',
+    'Bad Name: a',
+  ])
+    expect(() => parseHeaders(text)).toThrow()
+})
+
+test('personal cards expose reset and edit while market cards offer membership actions without editing', async () => {
+  const user = userEvent.setup()
+  const onEdit = vi.fn()
+  const onRemove = vi.fn()
+  const onReset = vi.fn()
+  const props = {
+    server: {
+      id: 'personal',
+      name: 'Tools',
+      source: 'personal' as const,
+      type: 'streamable-http',
+      timeout: 60,
+      enabled: true,
+      status: 'disconnected' as const,
+      authorization_status: 'unauthorized' as const,
+      gateway_url: '/mcp/personal',
+      has_headers: false,
+      has_client: false,
+      has_connection: true,
+    },
+    market: false,
+    pending: false,
+    onAdd: vi.fn(),
+    onToggle: vi.fn(),
+    onDetails: vi.fn(),
+    onEdit,
+    onRemove,
+    onReset,
+  }
+  const { rerender } = render(<ServerCard {...props} />)
+  expect(screen.getByRole('article', { name: 'Tools' })).toHaveTextContent(
+    'Not authorized'
+  )
+  const edit = screen.getByRole('button', { name: 'Edit Tools' })
+  edit.focus()
+  await user.keyboard('{Enter}')
+  expect(onEdit).toHaveBeenCalledOnce()
+  await user.click(screen.getByRole('button', { name: 'Reset' }))
+  expect(onReset).toHaveBeenCalledOnce()
+  await user.click(screen.getByRole('button', { name: 'Remove Tools' }))
+  expect(onRemove).toHaveBeenCalledOnce()
+  rerender(
+    <ServerCard
+      {...props}
+      server={{ ...props.server, source: 'marketplace' }}
+    />
+  )
+  expect(
+    screen.queryByRole('button', { name: 'Edit Tools' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Reset' })
+  ).not.toBeInTheDocument()
+  rerender(<ServerCard {...props} market />)
+  expect(
+    screen.getByRole('button', { name: 'Added to My MCP servers' })
+  ).toBeDisabled()
 })

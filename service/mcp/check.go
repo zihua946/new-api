@@ -1,0 +1,197 @@
+package mcp
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
+)
+
+type probeReply struct {
+	Version string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  json.RawMessage `json:"result"`
+	Error   *struct {
+		Code int `json:"code"`
+	} `json:"error"`
+}
+
+// CheckConnection performs protocol negotiation without calling any user tool.
+// Results are bound to the exact configuration and connection generations checked.
+func CheckConnection(ctx context.Context, serverID string, identity model.AuthSessionIdentity) (err error) {
+	if _, _, err = service.ValidateLoginSession(identity); err != nil {
+		return err
+	}
+	server, err := model.GetMCPServerForUser(serverID, identity.UserID)
+	if err != nil || !server.Enabled {
+		return fail(404, "MCP server is unavailable.")
+	}
+	row, err := model.GetMCPConnection(identity.UserID, serverID)
+	if err != nil || row.ServerRevision != server.Revision {
+		return fail(409, "Authorize this MCP server again.")
+	}
+	defer func() {
+		updates := map[string]any{"checked_at": time.Now().Unix(), "check_error": ""}
+		if err != nil {
+			updates["check_error"] = "MCP connection check failed."
+			var failure *Failure
+			if errors.As(err, &failure) && (failure.Status == 401 || failure.Status == 403) {
+				updates["enabled"], updates["auth_status"] = false, "oauth"
+			}
+		}
+		if saveErr := model.UpdateMCPConnection(row, updates); saveErr != nil {
+			err = saveErr
+		}
+	}()
+	accessToken, err := connectionToken(ctx, row)
+	if err != nil {
+		return err
+	}
+	headers := make(http.Header)
+	if server.HeadersCipher != "" {
+		var saved map[string]string
+		if err = open(server.HeadersCipher, "headers:"+server.ID, &saved); err != nil {
+			return err
+		}
+		for name, value := range saved {
+			headers.Set(name, value)
+		}
+	}
+	if accessToken != "" {
+		headers.Set("Authorization", "Bearer "+accessToken)
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(server.Timeout)*time.Second)
+	defer cancel()
+	client := httpClient(time.Duration(server.Timeout) * time.Second)
+	defer client.CloseIdleConnections()
+	headers.Set("Mcp-Protocol-Version", "2025-11-25")
+	headers.Set("Mcp-Method", "initialize")
+	responseHeaders, reply, err := probeCall(ctx, client, server.URL, headers,
+		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"new-api","version":"1"}}}`)
+	modern := reply != nil && reply.Error != nil && reply.Error.Code == -32601
+	if modern {
+		headers.Set("Mcp-Protocol-Version", "2026-07-28")
+		headers.Set("Mcp-Method", "server/discover")
+		responseHeaders, reply, err = probeCall(ctx, client, server.URL, headers,
+			`{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"new-api","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}}}`)
+	}
+	if err != nil {
+		return err
+	}
+	var initialized struct {
+		ProtocolVersion string `json:"protocolVersion"`
+		ServerInfo      struct {
+			Name string `json:"name"`
+		} `json:"serverInfo"`
+		Capabilities map[string]json.RawMessage `json:"capabilities"`
+	}
+	if common.Unmarshal(reply.Result, &initialized) != nil || initialized.ServerInfo.Name == "" || initialized.Capabilities == nil {
+		return fail(502, "Invalid MCP protocol response.")
+	}
+	if modern {
+		return nil
+	}
+	if !slices.Contains([]string{"2025-03-26", "2025-06-18", "2025-11-25"}, initialized.ProtocolVersion) {
+		return fail(422, "Unsupported MCP protocol version.")
+	}
+	headers.Set("Mcp-Protocol-Version", initialized.ProtocolVersion)
+	if session := responseHeaders.Get("Mcp-Session-Id"); session != "" {
+		if len(session) > 4096 {
+			return fail(502, "Invalid MCP session response.")
+		}
+		headers.Set("Mcp-Session-Id", session)
+		defer func() {
+			cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			defer stop()
+			request, requestErr := http.NewRequestWithContext(cleanup, http.MethodDelete, server.URL, nil)
+			if requestErr != nil {
+				return
+			}
+			request.Header = headers.Clone()
+			request.Header.Del("Mcp-Method")
+			if response, requestErr := client.Do(request); requestErr == nil {
+				response.Body.Close()
+			}
+		}()
+	}
+	headers.Set("Mcp-Method", "notifications/initialized")
+	_, _, err = probeCall(ctx, client, server.URL, headers, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	if err != nil {
+		return err
+	}
+	if _, hasTools := initialized.Capabilities["tools"]; hasTools {
+		headers.Set("Mcp-Method", "tools/list")
+		_, reply, err = probeCall(ctx, client, server.URL, headers, `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`)
+		if err != nil {
+			return err
+		}
+		var tools struct {
+			Tools *[]json.RawMessage `json:"tools"`
+		}
+		if common.Unmarshal(reply.Result, &tools) != nil || tools.Tools == nil {
+			return fail(502, "Invalid MCP protocol response.")
+		}
+	}
+	return service.ValidateStepUpIdentity(identity)
+}
+
+// MCP replies may be JSON or an SSE stream containing notifications before the reply.
+func probeCall(ctx context.Context, client *http.Client, target string, headers http.Header, body string) (http.Header, *probeReply, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target, strings.NewReader(body))
+	if err != nil {
+		return nil, nil, err
+	}
+	request.Header = headers.Clone()
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Accept", "application/json, text/event-stream")
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, nil, fail(502, "MCP connection check failed.")
+	}
+	defer response.Body.Close()
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return response.Header, nil, fail(response.StatusCode, "MCP connection check failed.")
+	}
+	if headers.Get("Mcp-Method") == "notifications/initialized" && response.StatusCode == http.StatusAccepted {
+		return response.Header, nil, nil
+	}
+	reader := io.LimitReader(response.Body, MaxBody+1)
+	var reply probeReply
+	if strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream") {
+		scanner := bufio.NewScanner(reader)
+		scanner.Buffer(make([]byte, 4096), MaxBody)
+		var data strings.Builder
+		for scanner.Scan() {
+			line := scanner.Text()
+			if line == "" {
+				if data.Len() > 0 && common.UnmarshalJsonStr(data.String(), &reply) == nil && string(reply.ID) == "1" {
+					break
+				}
+				reply = probeReply{}
+				data.Reset()
+			} else if value, ok := strings.CutPrefix(line, "data:"); ok {
+				value, _ = strings.CutPrefix(value, " ")
+				data.WriteString(value)
+				data.WriteByte('\n')
+			}
+		}
+	} else {
+		data, readErr := io.ReadAll(reader)
+		if readErr != nil || len(data) > MaxBody || common.Unmarshal(data, &reply) != nil {
+			return nil, nil, fail(502, "Invalid MCP protocol response.")
+		}
+	}
+	if reply.Version != "2.0" || string(reply.ID) != "1" || len(reply.Result) == 0 || reply.Error != nil {
+		return response.Header, &reply, fail(502, "Invalid MCP protocol response.")
+	}
+	return response.Header, &reply, nil
+}

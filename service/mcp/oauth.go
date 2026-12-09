@@ -52,17 +52,27 @@ func CookieName(state string) string {
 	return "mcp_oauth_" + base64.RawURLEncoding.EncodeToString(digest[:12])
 }
 
-func StartConnection(ctx context.Context, serverID string, identity model.AuthSessionIdentity) (*ConnectResult, error) {
+func StartConnection(ctx context.Context, serverID string, identity model.AuthSessionIdentity) (result *ConnectResult, err error) {
 	if _, _, err := service.ValidateLoginSession(identity); err != nil {
 		return nil, err
 	}
 	if _, err := encryption(); err != nil {
 		return nil, err
 	}
-	server, err := model.GetMCPServer(serverID)
+	server, err := model.GetMCPServerForUser(serverID, identity.UserID)
 	if err != nil || !server.Enabled {
 		return nil, fail(404, "MCP server is unavailable.")
 	}
+	membership, err := model.AddMCPConnection(identity.UserID, serverID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			// A failed probe must not erase membership or overwrite a newer attempt.
+			_ = model.UpdateMCPConnection(membership, map[string]any{"checked_at": time.Now().Unix(), "check_error": "MCP connection check failed."})
+		}
+	}()
 	var meta *discovery
 	oauthRequired := server.AuthMode == "oauth"
 	if server.AuthMode == "auto" || oauthRequired {
@@ -87,6 +97,9 @@ func StartConnection(ctx context.Context, serverID string, identity model.AuthSe
 	if loadErr != nil && !errors.Is(loadErr, gorm.ErrRecordNotFound) {
 		return nil, loadErr
 	}
+	if loadErr != nil || current.ID != membership.ID || server.Revision == membership.ServerRevision && current.Revision != membership.Revision {
+		return nil, model.ErrMCPConflict
+	}
 	if loadErr == nil && current.ServerRevision == server.Revision && current.GrantCipher != "" {
 		var grant OAuthGrant
 		if open(current.GrantCipher, "grant:"+current.ID, &grant) == nil && grant.AccessToken != "" &&
@@ -95,12 +108,16 @@ func StartConnection(ctx context.Context, serverID string, identity model.AuthSe
 			return &ConnectResult{}, err
 		}
 	}
-	row, err := model.BeginMCPConnection(identity.UserID, server)
-	if err != nil {
+	row := current
+	row.ServerRevision = server.Revision
+	revision := uuid.NewString()
+	if err = model.UpdateMCPConnection(row, map[string]any{"server_revision": server.Revision, "revision": revision, "enabled": false, "grant_cipher": "", "refresh_claim": "", "refresh_until": 0, "auth_status": "oauth", "checked_at": 0, "check_error": ""}); err != nil {
 		return nil, err
 	}
+	row.Revision = revision
+	membership = row
 	if !oauthRequired {
-		err = model.UpdateMCPConnection(row, map[string]any{"enabled": true})
+		err = model.UpdateMCPConnection(row, map[string]any{"enabled": true, "auth_status": "none"})
 		return &ConnectResult{}, err
 	}
 	verifier := oauth2.GenerateVerifier()
@@ -157,7 +174,7 @@ func CompleteConnection(ctx context.Context, serverID, state, cookie, code, issu
 	if oauthError != "" || code == "" {
 		return stored.UserId, fail(400, "MCP authorization was not completed.")
 	}
-	server, err := model.GetMCPServer(serverID)
+	server, err := model.GetMCPServerForUser(serverID, stored.UserId)
 	if err != nil || !server.Enabled || server.Revision != flow.ServerRevision {
 		return stored.UserId, model.ErrMCPConflict
 	}
@@ -181,7 +198,7 @@ func CompleteConnection(ctx context.Context, serverID, state, cookie, code, issu
 	if err != nil {
 		return stored.UserId, err
 	}
-	err = model.UpdateMCPConnection(current, map[string]any{"enabled": true, "grant_cipher": encrypted})
+	err = model.UpdateMCPConnection(current, map[string]any{"enabled": true, "grant_cipher": encrypted, "auth_status": "oauth", "checked_at": 0, "check_error": ""})
 	return stored.UserId, err
 }
 

@@ -18,6 +18,8 @@ var ErrMCPConflict = errors.New("MCP configuration changed. Reload and try again
 type MCPServer struct {
 	ID            string    `json:"id" gorm:"type:varchar(36);primaryKey"`
 	Name          string    `json:"name" gorm:"type:varchar(200);not null"`
+	OwnerUserID   int       `json:"-" gorm:"not null;default:0;index"`
+	Description   string    `json:"description" gorm:"type:text"`
 	URL           string    `json:"url" gorm:"type:text;not null"`
 	AuthMode      string    `json:"auth_mode" gorm:"type:varchar(16);not null"`
 	Timeout       int       `json:"timeout"`
@@ -37,6 +39,9 @@ type MCPUserConnection struct {
 	Revision       string    `json:"-" gorm:"type:varchar(36)"`
 	Enabled        bool      `json:"enabled"`
 	GrantCipher    string    `json:"-" gorm:"type:text"`
+	AuthStatus     string    `json:"-" gorm:"type:varchar(16)"`
+	CheckedAt      int64     `json:"-"`
+	CheckError     string    `json:"-" gorm:"type:varchar(200)"`
 	RefreshClaim   string    `json:"-" gorm:"type:varchar(36)"`
 	RefreshUntil   int64     `json:"-" gorm:"type:bigint"`
 	CreatedAt      time.Time `json:"-"`
@@ -49,6 +54,40 @@ func GetMCPServer(id string) (*MCPServer, error) {
 	return &server, err
 }
 
+// A private server is accessible only to its owner, including through the gateway.
+func GetMCPServerForUser(id string, userID int) (*MCPServer, error) {
+	var server MCPServer
+	err := DB.Where("id = ? AND (owner_user_id = 0 OR owner_user_id = ?)", id, userID).First(&server).Error
+	return &server, err
+}
+
+// Adding a membership never clears an existing grant or changes its enabled state.
+func AddMCPConnection(userID int, serverID string) (*MCPUserConnection, error) {
+	var row MCPUserConnection
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var server MCPServer
+		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+			if err := tx.Model(&MCPServer{}).Where("id = ?", serverID).UpdateColumn("revision", gorm.Expr("revision")).Error; err != nil {
+				return err
+			}
+		}
+		if err := lockForUpdate(tx).Where("id = ? AND enabled = ? AND (owner_user_id = 0 OR owner_user_id = ?)", serverID, true, userID).First(&server).Error; err != nil {
+			return err
+		}
+		row = MCPUserConnection{ID: uuid.NewString(), UserID: userID, ServerID: serverID, ServerRevision: server.Revision, Revision: uuid.NewString()}
+		if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "user_id"}, {Name: "server_id"}}, DoNothing: true}).Create(&row).Error; err != nil {
+			return err
+		}
+		row = MCPUserConnection{}
+		return tx.Where("user_id = ? AND server_id = ?", userID, serverID).First(&row).Error
+	})
+	return &row, err
+}
+
+func RemoveMCPConnection(userID int, serverID string) error {
+	return DB.Where("user_id = ? AND server_id = ?", userID, serverID).Delete(&MCPUserConnection{}).Error
+}
+
 func GetMCPConnection(userID int, serverID string) (*MCPUserConnection, error) {
 	var connection MCPUserConnection
 	err := DB.Where("user_id = ? AND server_id = ?", userID, serverID).First(&connection).Error
@@ -57,7 +96,7 @@ func GetMCPConnection(userID int, serverID string) (*MCPUserConnection, error) {
 
 func UpdateMCPServer(server *MCPServer, expected string) error {
 	result := DB.Model(&MCPServer{}).Where("id = ? AND revision = ?", server.ID, expected).
-		Select("name", "url", "auth_mode", "timeout", "enabled", "revision", "headers_cipher", "client_cipher").Updates(server)
+		Select("name", "description", "url", "auth_mode", "timeout", "enabled", "revision", "headers_cipher", "client_cipher").Updates(server)
 	if result.Error != nil {
 		return result.Error
 	}
@@ -163,7 +202,7 @@ func UpdateMCPConnection(row *MCPUserConnection, updates map[string]any) error {
 
 func DisconnectMCPConnection(userID int, serverID string) error {
 	return DB.Model(&MCPUserConnection{}).Where("user_id = ? AND server_id = ?", userID, serverID).
-		Updates(map[string]any{"enabled": false, "grant_cipher": "", "revision": uuid.NewString(), "refresh_claim": "", "refresh_until": 0}).Error
+		Updates(map[string]any{"enabled": false, "grant_cipher": "", "revision": uuid.NewString(), "refresh_claim": "", "refresh_until": 0, "auth_status": "", "checked_at": 0, "check_error": ""}).Error
 }
 
 // Pausing preserves credentials but invalidates pending callbacks and MCP sessions.

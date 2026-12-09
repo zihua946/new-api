@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next'
 import { JsonCodeEditor } from '@/components/json-code-editor'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { cn } from '@/lib/utils'
 
 type JsonEditorProps = {
   value: string
@@ -35,6 +36,11 @@ type JsonEditorProps = {
   emptyMessage?: string
   template?: Record<string, unknown>
   valueType?: 'string' | 'number' | 'any'
+  compact?: boolean
+  addLabel?: string
+  caseInsensitiveKeys?: boolean
+  trimValues?: boolean
+  onValidityChange?: (valid: boolean) => void
 }
 
 type EditorRow = {
@@ -71,6 +77,11 @@ export function JsonEditor({
   emptyMessage,
   template,
   valueType = 'string',
+  compact = false,
+  addLabel,
+  caseInsensitiveKeys = false,
+  trimValues = true,
+  onValidityChange,
 }: JsonEditorProps) {
   const { t } = useTranslation()
   const resolvedEmptyMessage =
@@ -80,8 +91,31 @@ export function JsonEditor({
   const resolvedKeyLabel = keyLabel ?? t('Key')
   const resolvedValueLabel = valueLabel ?? t('Value')
   const [mode, setMode] = useState<'visual' | 'json'>('visual')
-  const [rows, setRows] = useState<EditorRow[]>(() => parseJsonRows(value))
+  const [rows, setRows] = useState<EditorRow[]>(() => {
+    const parsed = parseJsonRows(value)
+    return compact && !parsed.length
+      ? [{ id: 'initial', key: '', value: '' }]
+      : parsed
+  })
   const [jsonValue, setJsonValue] = useState(value)
+
+  useEffect(() => {
+    if (!onValidityChange) return
+    const keys = new Set<string>()
+    let valid = true
+    for (const row of rows) {
+      const key = caseInsensitiveKeys
+        ? row.key.trim().toLowerCase()
+        : row.key.trim()
+      if (!key) {
+        if (row.value) valid = false
+        continue
+      }
+      if (keys.has(key)) valid = false
+      keys.add(key)
+    }
+    onValidityChange(valid)
+  }, [rows, caseInsensitiveKeys, onValidityChange])
 
   const parseJsonToRows = (json: string) => {
     setRows(parseJsonRows(json))
@@ -103,7 +137,7 @@ export function JsonEditor({
     const obj: Record<string, unknown> = {}
     updatedRows.forEach((row) => {
       if (row.key.trim()) {
-        let parsedValue: unknown = row.value.trim()
+        let parsedValue: unknown = trimValues ? row.value.trim() : row.value
 
         // Try to parse value based on type
         if (valueType === 'number') {
@@ -126,7 +160,7 @@ export function JsonEditor({
 
   const handleAddRow = () => {
     const newRow: EditorRow = {
-      id: `${Date.now()}`,
+      id: crypto.randomUUID(),
       key: '',
       value: '',
     }
@@ -186,51 +220,55 @@ export function JsonEditor({
 
   return (
     <div className='space-y-2'>
-      <div className='flex items-center justify-between'>
-        <div className='flex gap-2'>
-          <Button
-            type='button'
-            variant='outline'
-            size='sm'
-            onClick={toggleMode}
-            disabled={disabled}
-          >
-            {mode === 'visual' ? (
-              <>
-                <Code className='mr-2 h-4 w-4' />
-                {t('JSON Mode')}
-              </>
-            ) : (
-              <>
-                <Table className='mr-2 h-4 w-4' />
-                {t('Visual Mode')}
-              </>
-            )}
-          </Button>
-          {template && (
+      {!compact && (
+        <div className='flex items-center justify-between'>
+          <div className='flex gap-2'>
             <Button
               type='button'
-              variant='link'
+              variant='outline'
               size='sm'
-              className='h-auto p-0'
-              onClick={handleFillTemplate}
+              onClick={toggleMode}
               disabled={disabled}
             >
-              {t('Fill Template')}
+              {mode === 'visual' ? (
+                <>
+                  <Code className='mr-2 h-4 w-4' />
+                  {t('JSON Mode')}
+                </>
+              ) : (
+                <>
+                  <Table className='mr-2 h-4 w-4' />
+                  {t('Visual Mode')}
+                </>
+              )}
             </Button>
-          )}
+            {template && (
+              <Button
+                type='button'
+                variant='link'
+                size='sm'
+                className='h-auto p-0'
+                onClick={handleFillTemplate}
+                disabled={disabled}
+              >
+                {t('Fill Template')}
+              </Button>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {mode === 'visual' ? (
         <div className='space-y-2'>
           {rows.length > 0 ? (
             <div className='space-y-2'>
-              <div className='grid grid-cols-[1fr_1fr_auto] gap-2 text-sm font-medium'>
-                <div>{resolvedKeyLabel}</div>
-                <div>{resolvedValueLabel}</div>
-                <div className='w-10' />
-              </div>
+              {!compact && (
+                <div className='grid grid-cols-[1fr_1fr_auto] gap-2 text-sm font-medium'>
+                  <div>{resolvedKeyLabel}</div>
+                  <div>{resolvedValueLabel}</div>
+                  <div className='w-10' />
+                </div>
+              )}
               {rows.map((row) => (
                 <div
                   key={row.id}
@@ -242,6 +280,8 @@ export function JsonEditor({
                       handleRowChange(row.id, 'key', e.target.value)
                     }
                     placeholder={resolvedKeyPlaceholder}
+                    aria-label={resolvedKeyLabel}
+                    className={compact ? 'rounded-full' : undefined}
                     disabled={disabled}
                   />
                   <Input
@@ -250,13 +290,15 @@ export function JsonEditor({
                       handleRowChange(row.id, 'value', e.target.value)
                     }
                     placeholder={resolvedValuePlaceholder}
+                    aria-label={resolvedValueLabel}
+                    className={compact ? 'rounded-full' : undefined}
                     disabled={disabled}
                   />
                   <Button
                     type='button'
                     variant='ghost'
                     size='icon'
-                    aria-label='Delete row'
+                    aria-label={t('Delete row')}
                     onClick={() => handleDeleteRow(row.id)}
                     disabled={disabled}
                     className='h-10 w-10'
@@ -273,14 +315,14 @@ export function JsonEditor({
           )}
           <Button
             type='button'
-            variant='outline'
+            variant={compact ? 'ghost' : 'outline'}
             size='sm'
             onClick={handleAddRow}
             disabled={disabled}
-            className='w-full'
+            className={cn(compact ? 'justify-start' : 'w-full')}
           >
             <Plus className='mr-2 h-4 w-4' />
-            {t('Add Row')}
+            {addLabel ?? t('Add Row')}
           </Button>
         </div>
       ) : (
