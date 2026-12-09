@@ -1166,6 +1166,7 @@
     "Changes visibility in the model catalog. Channels remain configured separately.": "Изменяет видимость в каталоге. Каналы настраиваются отдельно.",
     "Changes visibility in the model square. Channel status and existing API access are unchanged.": "Меняет видимость в каталоге моделей, не затрагивая состояние каналов и существующий доступ к API.",
     "Changes which model names inherit this metadata. Prices are not inherited.": "Изменяет набор имён моделей, наследующих эти метаданные. Цены не наследуются.",
+    "Changing the server URL clears saved headers. Enter headers for the new address if needed.": "При изменении URL сервера сохранённые заголовки удаляются. При необходимости введите заголовки для нового адреса.",
     "Changing...": "Изменение...",
     "Channel": "Канал",
     "Channel {{name}}": "Канал {{name}}",

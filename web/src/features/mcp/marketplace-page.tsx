@@ -144,26 +144,29 @@ export function MarketplacePage() {
       // Persisted membership is visible even if discovery or authorization fails next.
       await queryClient.invalidateQueries({ queryKey: ['mcp'] })
       let connectID = input.connectID
-      if (input.connectSaved)
+      if (input.connectSaved) {
         connectID =
           result.id ?? (result.ids?.length === 1 ? result.ids[0] : undefined)
-      if (connectID)
+      }
+      if (connectID) {
         result = await mutateServer(
           'POST',
           `/api/mcp/connections/${connectID}`,
           '{}'
         )
+      }
       if (result.authorization_url) {
         window.location.assign(result.authorization_url)
         return
       }
       const checkID = connectID ?? input.checkID
-      if (checkID)
+      if (checkID) {
         await mutateServer(
           'POST',
           `/api/mcp/connections/${checkID}/check`,
           '{}'
         )
+      }
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: ['mcp'] }),
   })

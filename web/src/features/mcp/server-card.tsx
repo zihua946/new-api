@@ -41,12 +41,15 @@ export function ServerCard(props: ServerCardProps) {
   const { t } = useTranslation()
   const personal = props.server.source === 'personal'
   let status = t('Not authorized')
-  if (props.server.authorization_status === 'not_required')
+  if (props.server.authorization_status === 'not_required') {
     status = t('No authorization required')
-  if (props.server.authorization_status === 'authorized')
+  }
+  if (props.server.authorization_status === 'authorized') {
     status = t('Authorized')
-  if (props.server.authorization_status === 'reauthorize')
+  }
+  if (props.server.authorization_status === 'reauthorize') {
     status = t('Authorization required again')
+  }
   if (props.server.check_status === 'error') status = t('Connection failed')
   if (!props.server.enabled) status = t('Service unavailable')
   const hoverAction =

@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/google/uuid"
 )
 
 type probeReply struct {
@@ -40,12 +41,18 @@ func CheckConnection(ctx context.Context, serverID string, identity model.AuthSe
 		return fail(409, "Authorize this MCP server again.")
 	}
 	defer func() {
+		if identityErr := service.ValidateStepUpIdentity(identity); identityErr != nil {
+			err = identityErr
+			return
+		}
 		updates := map[string]any{"checked_at": time.Now().Unix(), "check_error": ""}
 		if err != nil {
 			updates["check_error"] = "MCP connection check failed."
 			var failure *Failure
 			if errors.As(err, &failure) && (failure.Status == 401 || failure.Status == 403) {
 				updates["enabled"], updates["auth_status"] = false, "oauth"
+				updates["grant_cipher"], updates["revision"] = "", uuid.NewString()
+				updates["refresh_claim"], updates["refresh_until"] = "", 0
 			}
 		}
 		if saveErr := model.UpdateMCPConnection(row, updates); saveErr != nil {
@@ -55,6 +62,15 @@ func CheckConnection(ctx context.Context, serverID string, identity model.AuthSe
 	accessToken, err := connectionToken(ctx, row)
 	if err != nil {
 		return err
+	}
+	// Token refresh can outlive a logout, reset, removal or configuration edit.
+	if err = service.ValidateStepUpIdentity(identity); err != nil {
+		return err
+	}
+	currentServer, serverErr := model.GetMCPServerForUser(server.ID, identity.UserID)
+	current, connectionErr := model.GetMCPConnection(identity.UserID, server.ID)
+	if serverErr != nil || connectionErr != nil || !currentServer.Enabled || currentServer.Revision != server.Revision || current.ID != row.ID || current.Revision != row.Revision {
+		return model.ErrMCPConflict
 	}
 	headers := make(http.Header)
 	if server.HeadersCipher != "" {
@@ -77,7 +93,8 @@ func CheckConnection(ctx context.Context, serverID string, identity model.AuthSe
 	headers.Set("Mcp-Method", "initialize")
 	responseHeaders, reply, err := probeCall(ctx, client, server.URL, headers,
 		`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"new-api","version":"1"}}}`)
-	modern := reply != nil && reply.Error != nil && reply.Error.Code == -32601
+	var failure *Failure
+	modern := errors.As(err, &failure) && (failure.Status == 400 || failure.Status == 404 || failure.Status == 405) || reply != nil && reply.Error != nil && reply.Error.Code == -32601
 	if modern {
 		headers.Set("Mcp-Protocol-Version", "2026-07-28")
 		headers.Set("Mcp-Method", "server/discover")

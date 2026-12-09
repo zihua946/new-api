@@ -1,0 +1,186 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+} from '@tanstack/react-router'
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, expect, test, vi } from 'vitest'
+
+import { api } from '@/lib/api'
+
+import { MarketplacePage } from '../marketplace-page'
+
+const clients: QueryClient[] = []
+afterEach(() => {
+  for (const client of clients.splice(0)) client.clear()
+})
+
+async function renderMarketplace(tab: 'marketplace' | 'mine') {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  client.setQueryData(['status'], { mcp_enabled: true })
+  clients.push(client)
+  const root = createRootRoute()
+  const route = createRoute({
+    getParentRoute: () => root,
+    path: '/mcp-marketplace',
+    component: MarketplacePage,
+    validateSearch: (params: Record<string, unknown>) => ({
+      tab: params.tab === 'mine' ? 'mine' : 'marketplace',
+    }),
+  })
+  const router = createRouter({
+    routeTree: root.addChildren([route]),
+    history: createMemoryHistory({
+      initialEntries: [`/mcp-marketplace?tab=${tab}`],
+    }),
+  })
+  await router.load()
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
+  )
+  return router
+}
+
+const market = {
+  id: 'market',
+  name: 'Market tools',
+  source: 'marketplace',
+  enabled: true,
+  type: 'streamable-http',
+  status: 'disconnected',
+  authorization_status: 'unauthorized',
+  check_status: 'unknown',
+  has_headers: false,
+  has_client: false,
+  has_connection: false,
+  gateway_url: 'https://gateway.example/mcp/market',
+}
+
+test('adding a market server keeps it in My MCP servers when authorization discovery fails', async () => {
+  const user = userEvent.setup()
+  let added = false
+  vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    const items =
+      url === '/api/mcp/connections' && !added
+        ? []
+        : [{ ...market, has_connection: added }]
+    return {
+      data: {
+        success: true,
+        data: { items, total: items.length, mine_total: added ? 1 : 0 },
+      },
+    }
+  })
+  const request = vi
+    .spyOn(api, 'request')
+    .mockImplementation(async (config) => {
+      if (config.url === '/api/mcp/subscriptions/market') {
+        added = true
+        return { data: { success: true, data: {} } }
+      }
+      return {
+        data: { success: false, message: 'MCP server discovery failed.' },
+      }
+    })
+  const router = await renderMarketplace('marketplace')
+  await user.click(
+    await screen.findByRole('button', {
+      name: 'Add Market tools to My MCP servers',
+    })
+  )
+  await waitFor(() => expect(router.state.location.search.tab).toBe('mine'))
+  expect(
+    await screen.findByRole('article', { name: 'Market tools' })
+  ).toHaveTextContent('Not authorized')
+  expect(screen.getByRole('tab', { name: 'My MCP servers 1' })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  )
+  expect(request.mock.calls.map(([config]) => config.url)).toEqual([
+    '/api/mcp/subscriptions/market',
+    '/api/mcp/connections/market',
+  ])
+  await user.click(screen.getByRole('tab', { name: 'Market' }))
+  expect(
+    await screen.findByRole('button', { name: 'Added to My MCP servers' })
+  ).toBeDisabled()
+})
+
+test('My MCP servers groups personal and market services and opens the personal configuration from its detail endpoint', async () => {
+  const user = userEvent.setup()
+  const personal = {
+    ...market,
+    id: 'private',
+    name: 'Custom tools',
+    source: 'personal',
+    has_connection: true,
+    url: 'https://example.com/original',
+    revision: 'old',
+  }
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/mcp/personal/private') {
+      return {
+        data: {
+          success: true,
+          data: {
+            ...personal,
+            url: 'https://example.com/fresh',
+            timeout: 30,
+            revision: 'new',
+          },
+        },
+      }
+    }
+    return {
+      data: {
+        success: true,
+        data: {
+          items: [personal, { ...market, has_connection: true }],
+          total: 2,
+          mine_total: 2,
+        },
+      },
+    }
+  })
+  await renderMarketplace('mine')
+  expect(
+    await screen.findByRole('region', { name: 'Custom' })
+  ).toHaveTextContent('Custom tools')
+  expect(screen.getByRole('region', { name: 'Market' })).toHaveTextContent(
+    'Market tools'
+  )
+  await user.click(screen.getByRole('button', { name: 'Edit Custom tools' }))
+  expect(
+    await screen.findByRole('textbox', { name: 'Server URL' })
+  ).toHaveValue('https://example.com/fresh')
+  expect(
+    screen.getByRole('spinbutton', { name: 'Timeout (seconds)' })
+  ).toHaveValue(30)
+  expect(get).toHaveBeenCalledWith('/api/mcp/personal/private')
+})

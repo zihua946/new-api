@@ -33,15 +33,19 @@ export function ConnectionDetails(props: {
 }) {
   const { t } = useTranslation()
   let authorization = t('Not authorized')
-  if (props.server.authorization_status === 'authorized')
+  if (props.server.authorization_status === 'authorized') {
     authorization = t('Authorized')
-  if (props.server.authorization_status === 'not_required')
+  }
+  if (props.server.authorization_status === 'not_required') {
     authorization = t('No authorization required')
-  if (props.server.authorization_status === 'reauthorize')
+  }
+  if (props.server.authorization_status === 'reauthorize') {
     authorization = t('Authorization required again')
+  }
   let connection = t('Not checked')
-  if (props.server.check_status === 'ok')
+  if (props.server.check_status === 'ok') {
     connection = t('Connection successful')
+  }
   if (props.server.check_status === 'error') connection = t('Connection failed')
   const configuration = JSON.stringify(
     {

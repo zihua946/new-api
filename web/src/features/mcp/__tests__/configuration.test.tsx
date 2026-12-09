@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -20,10 +21,12 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, test, vi } from 'vitest'
 
+import { api } from '@/lib/api'
+
 import { MCPConnectionControls } from '../connection-controls'
 import { importServerNames, parseHeaders } from '../schema'
 import { ServerCard } from '../server-card'
-import { ImportDialog, ServerDialog } from '../server-dialog'
+import { EditServerDialog, ImportDialog, ServerDialog } from '../server-dialog'
 
 test('creating a server rejects missing fields and submits the entered remote configuration', async () => {
   const user = userEvent.setup()
@@ -354,8 +357,9 @@ test('header paste accepts JSON and line pairs while rejecting duplicate names a
     'missing colon',
     '{"X-Key":123}',
     'Bad Name: a',
-  ])
+  ]) {
     expect(() => parseHeaders(text)).toThrow()
+  }
 })
 
 test('personal cards expose reset and edit while market cards offer membership actions without editing', async () => {
@@ -415,4 +419,65 @@ test('personal cards expose reset and edit while market cards offer membership a
   expect(
     screen.getByRole('button', { name: 'Added to My MCP servers' })
   ).toBeDisabled()
+})
+
+test('editing waits for fresh backend configuration before showing a cached server form', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  const previous = {
+    id: 'personal',
+    name: 'Cached',
+    url: 'https://example.com/old',
+    timeout: 60,
+    revision: 'old',
+    has_headers: false,
+    has_client: false,
+    enabled: true,
+    status: 'connected',
+    type: 'streamable-http',
+    gateway_url: '/mcp/personal',
+  }
+  client.setQueryData(
+    ['mcp', 'details', undefined, undefined, 'personal'],
+    previous
+  )
+  let resolve: (value: unknown) => void = () => {}
+  const response = new Promise((done) => {
+    resolve = done
+  })
+  vi.spyOn(api, 'get').mockImplementation(
+    () => response as ReturnType<typeof api.get>
+  )
+  const view = render(
+    <QueryClientProvider client={client}>
+      <EditServerDialog
+        id='personal'
+        hidden={false}
+        pending={false}
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+      />
+    </QueryClientProvider>
+  )
+  expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument()
+  resolve({
+    data: {
+      success: true,
+      data: {
+        ...previous,
+        name: 'Latest',
+        revision: 'new',
+        url: 'https://example.com/latest',
+      },
+    },
+  })
+  expect(
+    await screen.findByRole('textbox', { name: 'Server name' })
+  ).toHaveValue('Latest')
+  expect(screen.getByRole('textbox', { name: 'Server URL' })).toHaveValue(
+    'https://example.com/latest'
+  )
+  view.unmount()
+  client.clear()
 })

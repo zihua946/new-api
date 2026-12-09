@@ -1166,6 +1166,7 @@
     "Changes visibility in the model catalog. Channels remain configured separately.": "Thay đổi khả năng hiển thị trong danh mục. Kênh vẫn được cấu hình riêng.",
     "Changes visibility in the model square. Channel status and existing API access are unchanged.": "Thay đổi hiển thị trong kho mô hình, không ảnh hưởng trạng thái kênh và quyền gọi API hiện có.",
     "Changes which model names inherit this metadata. Prices are not inherited.": "Thay đổi tên mô hình kế thừa siêu dữ liệu này. Giá không được kế thừa.",
+    "Changing the server URL clears saved headers. Enter headers for the new address if needed.": "Đổi URL máy chủ sẽ xóa các Header đã lưu. Nhập Header cho địa chỉ mới nếu cần.",
     "Changing...": "Đang thay đổi...",
     "Channel": "Kênh",
     "Channel {{name}}": "Kênh {{name}}",

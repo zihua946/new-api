@@ -96,6 +96,7 @@ type upstream struct {
 	Calls                 atomic.Int32
 	Expires               atomic.Int64
 	TokenFailure          atomic.Int32
+	RejectAccess          atomic.Bool
 	ClientReads           atomic.Int32
 	ManagementStatus      int
 	ManagementError       string
@@ -118,7 +119,7 @@ func mockUpstream(t *testing.T) *upstream {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/mcp", "/mcp/资本市场争议", "/mcp/a/b":
-			if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer upstream-") {
+			if up.RejectAccess.Load() || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer upstream-") {
 				w.Header().Set("WWW-Authenticate", `Basic realm="unused", Bearer realm="mcp", resource_metadata="`+up.URL+`/.well-known/oauth-protected-resource/mcp", scope="user"`)
 				w.WriteHeader(401)
 				return
@@ -1265,6 +1266,47 @@ func TestMCPCheckNegotiatesJSONAndSSEAndRejectsInvalidResponses(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMCPCheckClearsRejectedGrantAndRequiresAuthorization(t *testing.T) {
+	user, proof := fixture(t)
+	up := mockUpstream(t)
+	server := addServer(t, up.Resource, "oauth")
+	flow := start(t, server, proof, up)
+	complete(t, server, flow, up)
+	previous, err := model.GetMCPConnection(user.Id, server.ID)
+	require.NoError(t, err)
+	up.RejectAccess.Store(true)
+	require.Error(t, mcp.CheckConnection(context.Background(), server.ID, proof.AuthSessionIdentity))
+	row, err := model.GetMCPConnection(user.Id, server.ID)
+	require.NoError(t, err)
+	assert.Empty(t, row.GrantCipher)
+	assert.False(t, row.Enabled)
+	assert.NotEqual(t, previous.Revision, row.Revision)
+	page, err := mcp.ListServers(user.Id, "mine", 1, "")
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	assert.Equal(t, "unauthorized", page.Items[0].AuthorizationStatus)
+	flow = start(t, server, proof, up)
+	assert.NotEmpty(t, flow.URL)
+}
+
+func TestMCPCheckDoesNotProbeAfterSessionRevokedDuringRefresh(t *testing.T) {
+	_, proof := fixture(t)
+	up := mockUpstream(t)
+	up.Expires.Store(1)
+	up.refreshStarted, up.refreshContinue = make(chan struct{}), make(chan struct{})
+	server := addServer(t, up.Resource, "oauth")
+	flow := start(t, server, proof, up)
+	complete(t, server, flow, up)
+	done := make(chan error, 1)
+	go func() { done <- mcp.CheckConnection(context.Background(), server.ID, proof.AuthSessionIdentity) }()
+	<-up.refreshStarted
+	err := model.DB.Model(&model.UserSession{}).Where("sid = ?", proof.SessionID).Update("status", model.UserSessionStatusRevoked).Error
+	close(up.refreshContinue)
+	require.NoError(t, err)
+	require.Error(t, <-done)
+	assert.Zero(t, up.Calls.Load())
 }
 
 func TestMCPOwnershipMigrationPreservesExistingCatalogAndMembership(t *testing.T) {

@@ -1166,6 +1166,7 @@
     "Changes visibility in the model catalog. Channels remain configured separately.": "會修改模型在目錄中的可見性，渠道仍需獨立設定。",
     "Changes visibility in the model square. Channel status and existing API access are unchanged.": "調整模型在模型廣場中的顯示，不影響管道啟用狀態與既有呼叫權限。",
     "Changes which model names inherit this metadata. Prices are not inherited.": "會修改哪些模型名稱繼承此中繼資料，不會繼承價格。",
+    "Changing the server URL clears saved headers. Enter headers for the new address if needed.": "修改伺服器網址會清除已儲存的 Headers。如有需要，請填寫新網址所需的 Headers。",
     "Changing...": "修改中...",
     "Channel": "渠道",
     "Channel {{name}}": "渠道 {{name}}",

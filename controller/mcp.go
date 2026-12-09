@@ -268,7 +268,7 @@ func MCPMembership(c *gin.Context) {
 			_, err = model.AddMCPConnection(c.GetInt("id"), server.ID)
 		}
 	}
-	mcpAudit(c, c.GetInt("id"), "mcp.membership.change", err == nil)
+	mcpAudit(c, c.GetInt("id"), "mcp.connection.change", err == nil)
 	if err != nil {
 		mcpError(c, err)
 		return

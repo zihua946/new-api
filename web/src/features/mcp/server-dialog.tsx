@@ -47,6 +47,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { handleServerError } from '@/lib/handle-server-error'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { serverDetails, type MCPServer } from './api'
 import {
@@ -69,13 +70,14 @@ export function EditServerDialog(
   props: Omit<ServerDialogProps, 'server'> & { id: string }
 ) {
   const { t } = useTranslation()
+  const userID = useAuthStore((state) => state.auth.user?.id)
   const query = useQuery({
-    queryKey: ['mcp', 'details', props.admin, props.id],
+    queryKey: ['mcp', 'details', userID, props.admin, props.id],
     queryFn: () => serverDetails(props.id, props.admin === true),
     staleTime: 0,
     refetchOnWindowFocus: false,
   })
-  if (query.isPending || query.isError) {
+  if (query.isPending || query.isFetching || query.isError) {
     return (
       <Dialog
         open={!props.hidden}
@@ -84,7 +86,7 @@ export function EditServerDialog(
         }}
         title={t('Edit MCP server')}
       >
-        {query.isPending ? (
+        {query.isPending || query.isFetching ? (
           <LoadingState />
         ) : (
           <ErrorState onRetry={() => void query.refetch()} />
@@ -112,6 +114,9 @@ export function ServerDialog(props: ServerDialogProps) {
   })
   const values = form.watch()
   const errors = form.formState.errors
+  const urlChanged = Boolean(
+    props.server && values.url.trim() !== props.server.url
+  )
   const preservingHeaders = props.server?.has_headers && !values.replace_headers
   let headers: Record<string, string> = {}
   try {
@@ -317,9 +322,13 @@ export function ServerDialog(props: ServerDialogProps) {
                   </div>
                 ))}
                 <FieldDescription>
-                  {t(
-                    'Saved headers are configured. Leave them unchanged to keep their values.'
-                  )}
+                  {urlChanged
+                    ? t(
+                        'Changing the server URL clears saved headers. Enter headers for the new address if needed.'
+                      )
+                    : t(
+                        'Saved headers are configured. Leave them unchanged to keep their values.'
+                      )}
                 </FieldDescription>
                 <div className='flex flex-wrap gap-2'>
                   <Button

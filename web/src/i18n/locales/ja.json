@@ -1166,6 +1166,7 @@
     "Changes visibility in the model catalog. Channels remain configured separately.": "カタログでの表示を変更します。チャネルは別途設定します。",
     "Changes visibility in the model square. Channel status and existing API access are unchanged.": "モデル広場での表示を変更します。チャネルの有効状態と既存の API アクセス権限には影響しません。",
     "Changes which model names inherit this metadata. Prices are not inherited.": "このメタデータを継承するモデル名を変更します。料金は継承されません。",
+    "Changing the server URL clears saved headers. Enter headers for the new address if needed.": "サーバー URL を変更すると保存済みのヘッダーが消去されます。必要に応じて新しいアドレス用のヘッダーを入力してください。",
     "Changing...": "変更中...",
     "Channel": "チャネル",
     "Channel {{name}}": "チャネル {{name}}",
