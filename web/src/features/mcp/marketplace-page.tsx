@@ -258,34 +258,28 @@ export function MarketplacePage() {
               >
                 <Search aria-hidden='true' />
               </Button>
-              {tab === 'mine' && (
-                <DropdownMenu>
-                  <DropdownMenuTrigger
-                    render={
-                      <Button
-                        className='rounded-full px-5'
-                        disabled={pending}
-                      />
-                    }
-                  >
-                    <Plus aria-hidden='true' />
-                    {t('Add')}
-                    <ChevronDown aria-hidden='true' />
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align='end'>
-                    <DropdownMenuGroup>
-                      <DropdownMenuItem onClick={() => setEditing('new')}>
-                        <Pencil aria-hidden='true' />
-                        {t('Manually enter configuration')}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onClick={() => setImporting(true)}>
-                        <FileJson aria-hidden='true' />
-                        {t('Paste JSON configuration')}
-                      </DropdownMenuItem>
-                    </DropdownMenuGroup>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              )}
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={<Button className='rounded-full px-5' />}
+                  disabled={pending}
+                >
+                  <Plus aria-hidden='true' />
+                  {t('Add MCP server')}
+                  <ChevronDown aria-hidden='true' />
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align='end' className='w-max'>
+                  <DropdownMenuGroup>
+                    <DropdownMenuItem onClick={() => setEditing('new')}>
+                      <Pencil aria-hidden='true' />
+                      {t('Manually enter configuration')}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => setImporting(true)}>
+                      <FileJson aria-hidden='true' />
+                      {t('Paste JSON configuration')}
+                    </DropdownMenuItem>
+                  </DropdownMenuGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
             </div>
           )}
         </div>

@@ -82,6 +82,33 @@ const market = {
   gateway_url: 'https://gateway.example/mcp/market',
 }
 
+test.each([
+  ['marketplace', 'Manually enter configuration', 'Add MCP server'],
+  ['marketplace', 'Paste JSON configuration', 'Import MCP configuration'],
+  ['mine', 'Manually enter configuration', 'Add MCP server'],
+  ['mine', 'Paste JSON configuration', 'Import MCP configuration'],
+] as const)(
+  'on the %s tab, %s opens the %s dialog',
+  async (tab, action, dialog) => {
+    const user = userEvent.setup()
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: { items: [], total: 0, mine_total: 0 } },
+    })
+    await renderMarketplace(tab)
+
+    const addButton = await screen.findByRole('button', {
+      name: 'Add MCP server',
+    })
+    expect(addButton).toHaveAttribute('aria-expanded', 'false')
+    addButton.focus()
+    await user.keyboard('{Enter}')
+    expect(addButton).toHaveAttribute('aria-expanded', 'true')
+    await user.click(await screen.findByRole('menuitem', { name: action }))
+
+    expect(await screen.findByRole('dialog', { name: dialog })).toBeVisible()
+  }
+)
+
 test('adding a market server keeps it in My MCP servers when authorization discovery fails', async () => {
   const user = userEvent.setup()
   let added = false
