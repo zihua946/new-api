@@ -1097,7 +1097,7 @@ func TestMCPPersonalServersArePrivateIncludingGatewayAndDetails(t *testing.T) {
 	require.NoError(t, err)
 	server.OwnerUserID = user.Id
 	require.NoError(t, mcp.CreateServers([]*model.MCPServer{server}))
-	bob := &model.User{Username: "bob", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1}
+	bob := &model.User{Username: "bob", AffCode: "bob", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1}
 	require.NoError(t, model.DB.Create(bob).Error)
 	for _, scope := range []string{"admin", "marketplace"} {
 		page, err := mcp.ListServers(user.Id, scope, 1, "")
@@ -1209,6 +1209,11 @@ func TestMCPCheckNegotiatesJSONAndSSEAndRejectsInvalidResponses(t *testing.T) {
 			user, proof := fixture(t)
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Empty(t, r.Header.Get("Cookie"))
+				if r.Method == http.MethodGet {
+					assert.Empty(t, r.Header.Get("Authorization"), "OAuth metadata discovery must not receive server headers")
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
 				assert.Equal(t, "Bearer header-secret", r.Header.Get("Authorization"))
 				if r.Method == http.MethodDelete {
 					w.WriteHeader(http.StatusNoContent)
