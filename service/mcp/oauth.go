@@ -82,6 +82,7 @@ func StartConnection(ctx context.Context, serverID string, identity model.AuthSe
 		}
 	}
 	var client *OAuthClient
+	previousServerRevision := server.Revision
 	if oauthRequired {
 		client, err = oauthClient(ctx, server, meta)
 		if err != nil {
@@ -97,7 +98,7 @@ func StartConnection(ctx context.Context, serverID string, identity model.AuthSe
 	if loadErr != nil && !errors.Is(loadErr, gorm.ErrRecordNotFound) {
 		return nil, loadErr
 	}
-	if loadErr != nil || current.ID != membership.ID || server.Revision == membership.ServerRevision && current.Revision != membership.Revision {
+	if loadErr != nil || current.ID != membership.ID || server.Revision == previousServerRevision && current.Revision != membership.Revision {
 		return nil, model.ErrMCPConflict
 	}
 	if loadErr == nil && current.ServerRevision == server.Revision && current.GrantCipher != "" {

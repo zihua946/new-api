@@ -110,6 +110,8 @@ type upstream struct {
 	callback              string
 	refreshStarted        chan struct{}
 	refreshContinue       chan struct{}
+	probeStarted          chan struct{}
+	probeContinue         chan struct{}
 }
 
 func mockUpstream(t *testing.T) *upstream {
@@ -119,6 +121,10 @@ func mockUpstream(t *testing.T) *upstream {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/mcp", "/mcp/资本市场争议", "/mcp/a/b":
+			if up.probeStarted != nil {
+				close(up.probeStarted)
+				<-up.probeContinue
+			}
 			if up.RejectAccess.Load() || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer upstream-") {
 				w.Header().Set("WWW-Authenticate", `Basic realm="unused", Bearer realm="mcp", resource_metadata="`+up.URL+`/.well-known/oauth-protected-resource/mcp", scope="user"`)
 				w.WriteHeader(401)
@@ -1266,6 +1272,32 @@ func TestMCPCheckNegotiatesJSONAndSSEAndRejectsInvalidResponses(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMCPReconnectDoesNotUndoPauseAfterConfigurationChanged(t *testing.T) {
+	user, proof := fixture(t)
+	up := mockUpstream(t)
+	server := addServer(t, up.Resource, "oauth")
+	complete(t, server, start(t, server, proof, up), up)
+	current, err := model.GetMCPServer(server.ID)
+	require.NoError(t, err)
+	updated, err := mcp.NormalizeServer(mcp.ServerInput{Name: "Renamed", URL: current.URL, AuthMode: current.AuthMode, Enabled: true}, current)
+	require.NoError(t, err)
+	require.NoError(t, model.UpdateMCPServer(updated, current.Revision))
+	up.probeStarted, up.probeContinue = make(chan struct{}), make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		_, err := mcp.StartConnection(context.Background(), server.ID, proof.AuthSessionIdentity)
+		done <- err
+	}()
+	<-up.probeStarted
+	err = model.PauseMCPConnection(user.Id, server.ID)
+	close(up.probeContinue)
+	require.NoError(t, err)
+	require.ErrorIs(t, <-done, model.ErrMCPConflict)
+	row, err := model.GetMCPConnection(user.Id, server.ID)
+	require.NoError(t, err)
+	assert.False(t, row.Enabled)
 }
 
 func TestMCPCheckClearsRejectedGrantAndRequiresAuthorization(t *testing.T) {

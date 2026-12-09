@@ -298,7 +298,7 @@ export function JsonEditor({
                     type='button'
                     variant='ghost'
                     size='icon'
-                    aria-label={t('Delete row')}
+                    aria-label={t('Delete')}
                     onClick={() => handleDeleteRow(row.id)}
                     disabled={disabled}
                     className='h-10 w-10'
