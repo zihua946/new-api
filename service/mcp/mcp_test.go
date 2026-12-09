@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -42,7 +43,7 @@ func fixture(t *testing.T) (*model.User, *model.AuthFlowAuthorization) {
 	require.NoError(t, i18n.Init())
 	previousDB, previousLog, previousRedis := model.DB, model.LOG_DB, common.RedisEnabled
 	previousType, previousLogType := common.MainDatabaseType(), common.LogDatabaseType()
-	var dialector gorm.Dialector = sqlite.Open(":memory:")
+	var dialector gorm.Dialector = sqlite.Open(filepath.Join(t.TempDir(), "mcp.db") + "?_pragma=busy_timeout%3d5000")
 	dialect := os.Getenv("MCP_TEST_DIALECT")
 	switch dialect {
 	case "mysql":
