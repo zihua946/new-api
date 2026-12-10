@@ -77,7 +77,7 @@ func fixture(t *testing.T) (*model.User, *model.AuthFlowAuthorization) {
 	t.Setenv("MCP_ALLOW_HTTP", "true")
 	t.Setenv("MCP_ALLOWED_PRIVATE_HOSTS", "127.0.0.1")
 	t.Setenv("MCP_ALLOWED_ORIGINS", "")
-	tables := []any{&model.MCPServer{}, &model.MCPUserConnection{}, &model.AuthFlow{}, &model.UserSession{}, &model.User{}, &model.Token{}}
+	tables := []any{&model.MCPServer{}, &model.MCPUserConnection{}, &model.AuthFlow{}, &model.UserSession{}, &model.User{}, &model.Token{}, &model.AuditLog{}}
 	for _, table := range tables {
 		require.NoError(t, db.Migrator().DropTable(table))
 	}
@@ -469,6 +469,8 @@ func TestMCPAddressMigrationPreservesHeaderConnectionsAndSchema(t *testing.T) {
 	}
 	_, err = model.GetMCPServer(legacy.ID)
 	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	_, err = model.GetMCPServerForUser(migrated.ID, user.Id)
+	require.NoError(t, err)
 	engine, key := gateway(t, user.Id)
 	assert.Equal(t, http.StatusOK, invoke(engine, migrated.ID, key, "tools/list", "").Code)
 	assert.Equal(t, http.StatusNotFound, invoke(engine, legacy.ID, key, "tools/list", "").Code)
