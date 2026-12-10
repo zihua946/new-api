@@ -112,6 +112,7 @@ test.each([
   '&oauth=success&server=AB12CD34',
   '&oauth=success&server=ab12cd345',
   '&oauth=success&server=ab12%2F..%2F',
+  '&oauth=success&server=%5B%22ab12cd34%22%5D',
   '&oauth=success&server=12345678-1234-4234-8234-123456789abc',
 ])('callback %s does not check an unverified server ID', async (callback) => {
   vi.spyOn(api, 'get').mockResolvedValue({
