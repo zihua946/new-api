@@ -73,6 +73,19 @@ func StartConnection(ctx context.Context, serverID string, identity model.AuthSe
 			_ = model.UpdateMCPConnection(membership, map[string]any{"checked_at": time.Now().Unix(), "check_error": "MCP connection check failed."})
 		}
 	}()
+	// Resume an unchanged saved grant before discovery or client management.
+	// Token refresh remains in connectionToken, shared by checks and gateway calls.
+	if membership.ServerRevision == server.Revision && membership.GrantCipher != "" {
+		var grant OAuthGrant
+		if open(membership.GrantCipher, "grant:"+membership.ID, &grant) == nil && grant.AccessToken != "" &&
+			(grant.ExpiresAt == 0 || grant.ExpiresAt > time.Now().Add(30*time.Second).Unix() || grant.RefreshToken != "") {
+			if err = service.ValidateStepUpIdentity(identity); err != nil {
+				return nil, err
+			}
+			err = model.UpdateMCPConnection(membership, map[string]any{"enabled": true, "revision": uuid.NewString(), "refresh_claim": "", "refresh_until": 0})
+			return &ConnectResult{}, err
+		}
+	}
 	var meta *discovery
 	oauthRequired := server.AuthMode == "oauth"
 	if server.AuthMode == "auto" || oauthRequired {
@@ -92,22 +105,14 @@ func StartConnection(ctx context.Context, serverID string, identity model.AuthSe
 	if err = service.ValidateStepUpIdentity(identity); err != nil {
 		return nil, err
 	}
-	// Re-enabling a paused OAuth connection reuses its encrypted grant. A stale
-	// server configuration or expired non-refreshable grant requires authorization.
+	// Discovery may rotate the registered client and invalidate previous grants.
+	// Reject attempts superseded by another connection change.
 	current, loadErr := model.GetMCPConnection(identity.UserID, server.ID)
 	if loadErr != nil && !errors.Is(loadErr, gorm.ErrRecordNotFound) {
 		return nil, loadErr
 	}
 	if loadErr != nil || current.ID != membership.ID || server.Revision == previousServerRevision && current.Revision != membership.Revision {
 		return nil, model.ErrMCPConflict
-	}
-	if loadErr == nil && current.ServerRevision == server.Revision && current.GrantCipher != "" {
-		var grant OAuthGrant
-		if open(current.GrantCipher, "grant:"+current.ID, &grant) == nil && grant.AccessToken != "" &&
-			(grant.ExpiresAt == 0 || grant.ExpiresAt > time.Now().Unix() || grant.RefreshToken != "") {
-			err = model.UpdateMCPConnection(current, map[string]any{"enabled": true, "revision": uuid.NewString(), "refresh_claim": "", "refresh_until": 0})
-			return &ConnectResult{}, err
-		}
 	}
 	row := current
 	row.ServerRevision = server.Revision

@@ -986,6 +986,73 @@ func TestMCPPauseResumeAndReset(t *testing.T) {
 	assert.EqualValues(t, 1, up.Exchanges.Load())
 }
 
+func TestMCPResumeSkipsClientManagement(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		expires        int64
+		refreshFailure int32
+	}{
+		{"valid grant", 3600, 0},
+		{"expiring grant refreshes", 1, 0},
+		{"rejected refresh requires authorization", 1, 400},
+		{"temporary refresh failure preserves grant", 1, 503},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			user, identity := fixture(t)
+			up := mockUpstream(t)
+			up.Expires.Store(tc.expires)
+			server := addServer(t, up.URL+"/mcp", "auto")
+			complete(t, server, start(t, server, identity, up), up)
+			require.NoError(t, model.PauseMCPConnection(user.Id, server.ID))
+			before, err := model.GetMCPConnection(user.Id, server.ID)
+			require.NoError(t, err)
+			up.ManagementStatus, up.ManagementError = 401, "invalid_token"
+			up.TokenFailure.Store(tc.refreshFailure)
+			up.Expires.Store(3600)
+			resumed, err := mcp.StartConnection(context.Background(), server.ID, identity.AuthSessionIdentity)
+			require.NoError(t, err)
+			assert.Empty(t, resumed.URL)
+			assert.Zero(t, up.ClientReads.Load())
+			assert.EqualValues(t, 1, up.Registration.Load())
+			var checkErr error
+			if tc.refreshFailure == 0 {
+				engine, key := gateway(t, user.Id)
+				response := invoke(engine, server.ID, key, "tools/list", "")
+				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			} else {
+				checkErr = mcp.CheckConnection(context.Background(), server.ID, identity.AuthSessionIdentity)
+			}
+			after, err := model.GetMCPConnection(user.Id, server.ID)
+			require.NoError(t, err)
+			if tc.refreshFailure == 0 {
+				require.NoError(t, checkErr)
+				assert.True(t, after.Enabled)
+				assert.EqualValues(t, 1, up.Calls.Load())
+			} else {
+				require.Error(t, checkErr)
+				assert.Zero(t, up.Calls.Load())
+			}
+			if tc.expires == 1 {
+				assert.EqualValues(t, 1, up.Refreshes.Load())
+			} else {
+				assert.Zero(t, up.Refreshes.Load())
+				assert.Equal(t, before.GrantCipher, after.GrantCipher)
+			}
+			if tc.refreshFailure == 400 {
+				assert.False(t, after.Enabled)
+				assert.Empty(t, after.GrantCipher)
+				up.ManagementStatus = 0
+				flow, err := mcp.StartConnection(context.Background(), server.ID, identity.AuthSessionIdentity)
+				require.NoError(t, err)
+				assert.NotEmpty(t, flow.URL)
+				assert.EqualValues(t, 1, up.ClientReads.Load())
+			} else if tc.refreshFailure != 0 {
+				assert.Equal(t, before.GrantCipher, after.GrantCipher)
+			}
+		})
+	}
+}
+
 func TestMCPConnectionUsesSessionWithoutPasswordProof(t *testing.T) {
 	user, identity := fixture(t)
 	require.NoError(t, model.DB.AutoMigrate(&model.AuditLog{}))
@@ -1101,7 +1168,7 @@ func TestMCPDeletedClientRegistrationRecovery(t *testing.T) {
 			pending, err := mcp.StartConnection(context.Background(), server.ID, identity.AuthSessionIdentity)
 			require.NoError(t, err) // valid saved grant resumes without a new exchange
 			assert.Empty(t, pending.URL)
-			require.NoError(t, model.PauseMCPConnection(user.Id, server.ID))
+			require.NoError(t, model.DisconnectMCPConnection(user.Id, server.ID))
 			before, err := model.GetMCPServer(server.ID)
 			require.NoError(t, err)
 			other, err := model.BeginMCPConnection(user.Id+100, server)
