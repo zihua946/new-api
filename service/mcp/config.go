@@ -17,12 +17,13 @@ import (
 const MaxBody = 2 << 20
 
 type Failure struct {
-	Status  int
-	Message string
+	Status     int
+	Message    string
+	oauthError string
 }
 
 func (e *Failure) Error() string            { return e.Message }
-func fail(status int, message string) error { return &Failure{status, message} }
+func fail(status int, message string) error { return &Failure{Status: status, Message: message} }
 
 func Enabled() bool { return os.Getenv("MCP_ENABLED") == "true" }
 

@@ -70,10 +70,21 @@ func requestJSON(ctx context.Context, method, target string, body io.Reader, hea
 		return fail(502, "MCP authorization endpoint is unavailable.")
 	}
 	defer response.Body.Close()
-	if response.StatusCode != 200 && response.StatusCode != 201 {
-		return fail(response.StatusCode, "MCP authorization request was rejected.")
-	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, (128<<10)+1))
+	if response.StatusCode != 200 && response.StatusCode != 201 {
+		failure := &Failure{Status: response.StatusCode, Message: "MCP authorization request was rejected."}
+		// Only an explicit OAuth error from an unsuccessful response can reject a
+		// client. Never infer deletion from a bare HTTP status or error description.
+		if err == nil && len(data) <= 128<<10 && (response.StatusCode == 400 || response.StatusCode == 401) {
+			var body struct {
+				Error string `json:"error"`
+			}
+			if common.Unmarshal(data, &body) == nil && body.Error == "invalid_client" {
+				failure.oauthError = body.Error
+			}
+		}
+		return failure
+	}
 	if err != nil || len(data) > 128<<10 || common.Unmarshal(data, result) != nil {
 		return fail(502, "Invalid MCP authorization response.")
 	}

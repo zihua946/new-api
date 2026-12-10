@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -258,66 +257,30 @@ func validateClientManagement(client *OAuthClient, registration string) error {
 	return nil
 }
 
-// readOAuthClient only treats an explicit missing-client response as deletion.
-// A generic 401/404, invalid management token, network error, or redirect must not
-// cause a new registration. Casdoor reports deletion as invalid_token/client not found.
-func readOAuthClient(ctx context.Context, stored *OAuthClient, registration string) (*OAuthClient, bool, error) {
-	if err := validateClientManagement(stored, registration); err != nil {
-		return nil, false, err
+// Invalidate only gateway-managed clients explicitly rejected by the token
+// endpoint. The revision and identity checks protect a replacement registration
+// from late failures. Manual client credentials require administrator repair.
+func invalidateRejectedOAuthClient(ctx context.Context, serverID, revision string, rejected OAuthClient, cause error) (bool, error) {
+	var failure *Failure
+	if !errors.As(cause, &failure) || failure.oauthError != "invalid_client" {
+		return false, nil
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, stored.RegistrationURI, nil)
-	if err != nil {
-		return nil, false, err
-	}
-	req.Header.Set("Authorization", "Bearer "+stored.RegistrationToken)
-	req.Header.Set("Accept", "application/json")
-	transport := httpClient(15 * time.Second)
-	defer transport.CloseIdleConnections()
-	response, err := transport.Do(req)
-	if err != nil {
-		return nil, false, fail(502, "MCP authorization endpoint is unavailable.")
-	}
-	defer response.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(response.Body, (128<<10)+1))
-	if err != nil || len(data) > 128<<10 {
-		return nil, false, fail(502, "Invalid MCP authorization response.")
-	}
-	if response.StatusCode != 200 {
-		var failure struct {
-			Error       string `json:"error"`
-			Description string `json:"error_description"`
+	invalidated := false
+	_, err := model.WithMCPClientRegistration(ctx, serverID, revision, func(server *model.MCPServer) (string, error) {
+		if server.ClientCipher == "" {
+			return "", nil
 		}
-		if common.Unmarshal(data, &failure) == nil &&
-			(response.StatusCode == 401 && failure.Error == "invalid_token" && failure.Description == "client not found" ||
-				response.StatusCode == 404 && failure.Error == "invalid_client") {
-			return nil, true, nil
+		var stored OAuthClient
+		if err := open(server.ClientCipher, "client:"+serverID, &stored); err != nil {
+			return "", err
 		}
-		if response.StatusCode == 401 || response.StatusCode == 403 {
-			return nil, false, fail(422, "MCP client management access was rejected. Ask an administrator to repair the registration.")
+		if !stored.Registered || stored.ID != rejected.ID || stored.Issuer != rejected.Issuer || stored.Secret != rejected.Secret || stored.Method != rejected.Method {
+			return server.ClientCipher, nil
 		}
-		return nil, false, fail(502, "MCP authorization endpoint is unavailable.")
-	}
-	var current OAuthClient
-	if common.Unmarshal(data, &current) != nil || current.ID != stored.ID ||
-		current.Method != "" && current.Method != stored.Method || len(current.Secret) > 8192 {
-		return nil, false, fail(502, "Invalid MCP authorization response.")
-	}
-	// RFC 7592 permits credential rotation in a read response. Omitted optional
-	// credentials retain their previous values; never discard a usable secret.
-	updated := *stored
-	if current.Secret != "" {
-		updated.Secret = current.Secret
-	}
-	if current.RegistrationURI != "" {
-		updated.RegistrationURI = current.RegistrationURI
-	}
-	if current.RegistrationToken != "" {
-		updated.RegistrationToken = current.RegistrationToken
-	}
-	if err := validateClientManagement(&updated, registration); err != nil {
-		return nil, false, err
-	}
-	return &updated, false, nil
+		invalidated = true
+		return "", nil
+	})
+	return invalidated, err
 }
 
 type oauthClientRegistration struct {
@@ -336,32 +299,14 @@ func oauthClient(ctx context.Context, server *model.MCPServer, meta *discovery) 
 				if err := open(current.ClientCipher, "client:"+current.ID, &stored); err != nil {
 					return "", err
 				}
-				if !stored.Registered {
-					if stored.Issuer != meta.Issuer {
-						return "", fail(422, "The MCP OAuth issuer no longer matches the configured client.")
-					}
+				if stored.Issuer == meta.Issuer && stored.ID != "" && len(stored.ID) <= 4096 && len(stored.Secret) <= 8192 &&
+					slices.Contains([]string{"none", "client_secret_basic", "client_secret_post"}, stored.Method) && (stored.Method == "none" || stored.Secret != "") {
+					// User authorization does not depend on RFC 7592 management access.
 					client = &stored
 					return current.ClientCipher, nil
 				}
-				if stored.Issuer == meta.Issuer {
-					if stored.RegistrationURI != "" || stored.RegistrationToken != "" {
-						checked, missing, err := readOAuthClient(ctx, &stored, meta.Registration)
-						if err != nil {
-							return "", err
-						}
-						if !missing {
-							client = checked
-							if *checked == stored {
-								return current.ClientCipher, nil
-							}
-							return seal(checked, "client:"+server.ID)
-						}
-					} else if stored.LifecycleVersion > 0 {
-						// A newly registered server may not implement RFC 7592. Legacy records
-						// (version zero) migrate once, rather than re-registering on every click.
-						client = &stored
-						return current.ClientCipher, nil
-					}
+				if !stored.Registered {
+					return "", fail(422, "The MCP OAuth issuer no longer matches the configured client.")
 				}
 			}
 			metadata, err := ClientMetadata(server.ID)

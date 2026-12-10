@@ -195,6 +195,9 @@ func CompleteConnection(ctx context.Context, serverID, state, cookie, code, issu
 	grant := OAuthGrant{Client: flow.Client, Meta: flow.Meta}
 	err = exchangeToken(ctx, &grant, url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {callback}, "code_verifier": {flow.Verifier}})
 	if err != nil {
+		if _, repairErr := invalidateRejectedOAuthClient(ctx, server.ID, server.Revision, flow.Client, err); repairErr != nil {
+			return stored.UserId, repairErr
+		}
 		return stored.UserId, err
 	}
 	if err = service.ValidateStepUpIdentity(flow.Authorization.AuthSessionIdentity); err != nil {
@@ -292,6 +295,13 @@ func connectionToken(ctx context.Context, row *model.MCPUserConnection) (string,
 		current.RefreshClaim = claim
 		err = exchangeToken(ctx, &grant, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {grant.RefreshToken}})
 		if err != nil {
+			invalidated, repairErr := invalidateRejectedOAuthClient(ctx, current.ServerID, current.ServerRevision, grant.Client, err)
+			if repairErr != nil {
+				return nil, repairErr
+			}
+			if invalidated {
+				return nil, fail(403, "Authorize this MCP server again.")
+			}
 			updates := map[string]any{"refresh_claim": "", "refresh_until": 0}
 			var rejected *Failure
 			if errors.As(err, &rejected) && (rejected.Status == 400 || rejected.Status == 401) {
