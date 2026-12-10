@@ -38,10 +38,7 @@ afterEach(() => {
   for (const client of clients.splice(0)) client.clear()
 })
 
-async function renderMarketplace(
-  tab: 'marketplace' | 'mine',
-  callback = ''
-) {
+async function renderMarketplace(tab: 'marketplace' | 'mine', callback = '') {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })

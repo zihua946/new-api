@@ -27,7 +27,7 @@ afterEach(() => vi.unstubAllGlobals())
 test('without randomUUID, added rows can be edited and deleted independently', async () => {
   vi.stubGlobal('crypto', { randomUUID: undefined })
   const user = userEvent.setup()
-  const onChange = vi.fn()
+  const onChange = vi.fn<(value: string) => void>()
   render(<JsonEditor value='{}' onChange={onChange} />)
 
   await user.click(screen.getByRole('button', { name: 'Add Row' }))
@@ -39,18 +39,20 @@ test('without randomUUID, added rows can be edited and deleted independently', a
   await user.type(values[0], 'one')
   await user.type(keys[1], 'second')
   await user.type(values[1], 'two')
-  expect(JSON.parse(onChange.mock.lastCall![0])).toEqual({
+  expect(JSON.parse(onChange.mock.lastCall?.[0] ?? 'null')).toEqual({
     first: 'one',
     second: 'two',
   })
 
   await user.click(screen.getAllByRole('button', { name: 'Delete' })[0])
   expect(screen.getByRole('textbox', { name: 'Key' })).toHaveValue('second')
-  expect(JSON.parse(onChange.mock.lastCall![0])).toEqual({ second: 'two' })
+  expect(JSON.parse(onChange.mock.lastCall?.[0] ?? 'null')).toEqual({
+    second: 'two',
+  })
   await user.click(screen.getByRole('button', { name: 'Add Row' }))
   await user.type(screen.getAllByRole('textbox', { name: 'Key' })[1], 'third')
   await user.type(screen.getAllByRole('textbox', { name: 'Value' })[1], 'three')
-  expect(JSON.parse(onChange.mock.lastCall![0])).toEqual({
+  expect(JSON.parse(onChange.mock.lastCall?.[0] ?? 'null')).toEqual({
     second: 'two',
     third: 'three',
   })
