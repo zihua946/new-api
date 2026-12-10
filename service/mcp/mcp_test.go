@@ -588,7 +588,7 @@ func TestMCPManagementCreateAndDeleteUseAuthorizedSession(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, send(http.MethodPost, createPath, body, ordinaryToken, origin, "1").Code)
 	assert.Equal(t, http.StatusForbidden, send(http.MethodPost, createPath, body, adminToken, "https://elsewhere.example", "1").Code)
 	assert.Equal(t, http.StatusForbidden, send(http.MethodPost, createPath, body, adminToken, origin, "").Code)
-	assert.Equal(t, http.StatusForbidden, send(http.MethodPost, "/api/mcp/personal", body, ordinaryToken, origin, "1").Code)
+	assert.Equal(t, http.StatusForbidden, send(http.MethodPost, "/api/mcp/personal", body, ordinaryToken, origin, "").Code)
 
 	response := send(http.MethodPost, createPath, body, adminToken, origin, "1")
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
@@ -600,6 +600,14 @@ func TestMCPManagementCreateAndDeleteUseAuthorizedSession(t *testing.T) {
 	require.NoError(t, model.DB.Where("name = ?", "Tools").First(&stored).Error)
 	assert.Zero(t, stored.OwnerUserID)
 	path := createPath + "/" + stored.ID
+	detail := send(http.MethodGet, path, "", adminToken, origin, "")
+	require.Equal(t, http.StatusOK, detail.Code)
+	assert.Contains(t, detail.Body.String(), "Bearer private-upstream-key")
+	assert.Contains(t, detail.Header().Get("Cache-Control"), "no-store")
+	assert.Equal(t, http.StatusForbidden, send(http.MethodGet, path, "", ordinaryToken, origin, "").Code)
+	listing := send(http.MethodGet, createPath, "", adminToken, origin, "")
+	require.Equal(t, http.StatusOK, listing.Code)
+	assert.NotContains(t, listing.Body.String(), "private-upstream-key")
 	deleteBody := fmt.Sprintf(`{"revision":%q}`, stored.Revision)
 	assert.Equal(t, http.StatusForbidden, send(http.MethodDelete, path, deleteBody, ordinaryToken, origin, "1").Code)
 	assert.Equal(t, http.StatusForbidden, send(http.MethodPut, path, body, adminToken, origin, "1").Code)
@@ -1200,6 +1208,9 @@ func TestMCPPersonalServersArePrivateIncludingGatewayAndDetails(t *testing.T) {
 	assert.Equal(t, []string{"Authorization"}, detail.HeaderNames)
 	encoded, err := common.Marshal(detail)
 	require.NoError(t, err)
+	assert.Contains(t, string(encoded), "Bearer private-key")
+	encoded, err = common.Marshal(own)
+	require.NoError(t, err)
 	assert.NotContains(t, string(encoded), "private-key")
 	for _, ownerID := range []int{0, bob.Id} {
 		_, err := mcp.ServerDetails(server.ID, ownerID)
@@ -1235,8 +1246,15 @@ func TestMCPPersonalWritesBindProofAndRejectOtherOwners(t *testing.T) {
 	engine.PUT("/api/mcp/personal/:id", controller.MCPWriteServer)
 	engine.DELETE("/api/mcp/personal/:id", controller.MCPWriteServer)
 	body := `{"name":"Personal","url":"https://example.com/mcp","headers":{"Authorization":"Bearer my-secret"},"owner_user_id":999}`
+	response := httptest.NewRecorder()
+	engine.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/mcp/personal", strings.NewReader(body)))
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var stored model.MCPServer
+	require.NoError(t, model.DB.Where("name = ?", "Personal").First(&stored).Error)
+	path := "/api/mcp/personal/" + stored.ID
+	body = fmt.Sprintf(`{"name":"Personal","url":"https://example.com/mcp","revision":%q}`, stored.Revision)
 	digest := sha256.Sum256([]byte(body))
-	contextBytes, err := common.Marshal(map[string]string{"target": "POST /api/mcp/personal", "digest": fmt.Sprintf("%x", digest)})
+	contextBytes, err := common.Marshal(map[string]string{"target": "PUT " + path, "digest": fmt.Sprintf("%x", digest)})
 	require.NoError(t, err)
 	binding, err := service.BindVerificationOperation(service.VerificationOperation{Scope: service.VerificationScopeMCPConnect, Context: contextBytes})
 	require.NoError(t, err)
@@ -1247,7 +1265,7 @@ func TestMCPPersonalWritesBindProofAndRejectOtherOwners(t *testing.T) {
 		body, proof string
 		success     bool
 	}{{body, "", false}, {body + " ", proof, false}, {body, proof, true}, {body, proof, false}} {
-		req := httptest.NewRequest(http.MethodPost, "/api/mcp/personal", strings.NewReader(tc.body))
+		req := httptest.NewRequest(http.MethodPut, path, strings.NewReader(tc.body))
 		req.Header.Set("X-Security-Proof", tc.proof)
 		response := httptest.NewRecorder()
 		engine.ServeHTTP(response, req)
@@ -1257,7 +1275,6 @@ func TestMCPPersonalWritesBindProofAndRejectOtherOwners(t *testing.T) {
 		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
 		assert.Equal(t, tc.success, result.Success, response.Body.String())
 	}
-	var stored model.MCPServer
 	require.NoError(t, model.DB.Where("name = ?", "Personal").First(&stored).Error)
 	assert.Equal(t, user.Id, stored.OwnerUserID)
 	assert.NotContains(t, stored.HeadersCipher, "my-secret")
@@ -1304,6 +1321,9 @@ func TestMCPCheckNegotiatesJSONAndSSEAndRejectsInvalidResponses(t *testing.T) {
 				}
 				var request struct {
 					Method string `json:"method"`
+					Params struct {
+						Name string `json:"name"`
+					} `json:"params"`
 				}
 				require.NoError(t, common.DecodeJson(r.Body, &request))
 				w.Header().Set("Content-Type", "application/json")
@@ -1330,6 +1350,10 @@ func TestMCPCheckNegotiatesJSONAndSSEAndRejectsInvalidResponses(t *testing.T) {
 				case "notifications/initialized":
 					assert.Equal(t, "probe-session", r.Header.Get("Mcp-Session-Id"))
 					w.WriteHeader(http.StatusAccepted)
+				case "tools/call":
+					assert.Equal(t, "probe-session", r.Header.Get("Mcp-Session-Id"))
+					assert.Equal(t, "echo", request.Params.Name)
+					fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"tool-result"}]}}`)
 				case "tools/list":
 					assert.Equal(t, "probe-session", r.Header.Get("Mcp-Session-Id"))
 					fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}`)
@@ -1353,6 +1377,25 @@ func TestMCPCheckNegotiatesJSONAndSSEAndRejectsInvalidResponses(t *testing.T) {
 				require.NoError(t, checkErr)
 				assert.Equal(t, "ok", page.Items[0].CheckStatus)
 				assert.Equal(t, "not_required", page.Items[0].AuthorizationStatus)
+				engine, key := gateway(t, user.Id)
+				initialized := invoke(engine, server.ID, key, "initialize", "")
+				require.Equal(t, http.StatusOK, initialized.Code, initialized.Body.String())
+				session := initialized.Header().Get("Mcp-Session-Id")
+				require.NotEmpty(t, session)
+				assert.NotEqual(t, "probe-session", session)
+				assert.Equal(t, http.StatusOK, invoke(engine, server.ID, key, "tools/list", session).Code)
+				call := httptest.NewRequest(http.MethodPost, "/mcp/"+server.ID, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{}}}`))
+				call.Header.Set("Authorization", "Bearer "+key)
+				call.Header.Set("Mcp-Session-Id", session)
+				call.Header.Set("Content-Type", "application/json")
+				call.Header.Set("Accept", "application/json, text/event-stream")
+				called := httptest.NewRecorder()
+				engine.ServeHTTP(called, call)
+				require.Equal(t, http.StatusOK, called.Code, called.Body.String())
+				assert.Contains(t, called.Body.String(), "tool-result")
+				assert.Equal(t, http.StatusUnauthorized, invoke(engine, server.ID, "invalid", "tools/list", session).Code)
+				require.NoError(t, model.DB.Model(&model.Token{}).Where("user_id = ?", user.Id).Update("status", common.TokenStatusDisabled).Error)
+				assert.Equal(t, http.StatusUnauthorized, invoke(engine, server.ID, key, "tools/list", session).Code)
 			} else {
 				require.Error(t, startErr)
 				require.Error(t, checkErr)
@@ -1458,4 +1501,71 @@ func TestMCPOwnershipMigrationPreservesExistingCatalogAndMembership(t *testing.T
 	duplicate := *row
 	duplicate.ID = uuid.NewString()
 	require.Error(t, model.DB.Create(&duplicate).Error)
+}
+
+func TestMCPPersonalCreationRequiresSessionAndCSRFWithoutProof(t *testing.T) {
+	user, identity := fixture(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.AuditLog{}))
+	model.LOG_DB = model.DB
+	previous := common.SessionSecret
+	common.SessionSecret = "mcp-personal-test-secret"
+	t.Cleanup(func() { common.SessionSecret = previous })
+	token, _, err := service.IssueAccessToken(identity.AuthSessionIdentity)
+	require.NoError(t, err)
+	engine := gin.New()
+	router.SetMCPRouter(engine)
+	for _, tc := range []struct{ path, body string }{
+		{"/api/mcp/personal", `{"name":"Manual","url":"https://example.com/mcp","headers":{"Authorization":"Bearer personal-secret"}}`},
+		{"/api/mcp/personal/import", `{"mcpServers":{"Imported":{"url":"https://example.com/mcp","headers":{"Authorization":"Bearer personal-secret"}}}}`},
+	} {
+		for _, gate := range []struct {
+			token, origin, csrf, site string
+			status                    int
+		}{
+			{"", "https://gateway.example", "1", "same-origin", http.StatusUnauthorized},
+			{token, "https://attacker.example", "1", "same-origin", http.StatusForbidden},
+			{token, "https://gateway.example", "", "same-origin", http.StatusForbidden},
+			{token, "https://gateway.example", "1", "cross-site", http.StatusForbidden},
+			{token, "https://gateway.example", "1", "same-origin", http.StatusOK},
+		} {
+			req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer "+gate.token)
+			req.Header.Set("Origin", gate.origin)
+			req.Header.Set("X-MCP-Request", gate.csrf)
+			req.Header.Set("Sec-Fetch-Site", gate.site)
+			response := httptest.NewRecorder()
+			engine.ServeHTTP(response, req)
+			require.Equal(t, gate.status, response.Code, response.Body.String())
+		}
+	}
+	var servers []model.MCPServer
+	require.NoError(t, model.DB.Find(&servers).Error)
+	require.Len(t, servers, 2)
+	for _, server := range servers {
+		assert.Equal(t, user.Id, server.OwnerUserID)
+		assert.NotContains(t, server.HeadersCipher, "personal-secret")
+		req := httptest.NewRequest(http.MethodGet, "/api/mcp/personal/"+server.ID, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, req)
+		require.Equal(t, http.StatusOK, response.Code)
+		assert.Contains(t, response.Body.String(), "Bearer personal-secret")
+		assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
+	}
+	var audits []model.AuditLog
+	require.NoError(t, model.LOG_DB.Find(&audits).Error)
+	require.Len(t, audits, 2)
+	encoded, err := common.Marshal(audits)
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), "personal-secret")
+	assert.NotContains(t, string(encoded), token)
+	revoked, err := model.RevokeUserSession(user.Id, identity.SessionID, "test")
+	require.NoError(t, err)
+	require.True(t, revoked)
+	req := httptest.NewRequest(http.MethodGet, "/api/mcp/personal/"+servers[0].ID, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	engine.ServeHTTP(response, req)
+	assert.Equal(t, http.StatusUnauthorized, response.Code)
+	assert.NotContains(t, response.Body.String(), "personal-secret")
 }

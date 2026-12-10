@@ -44,7 +44,6 @@ export const serverSchema = z.object({
       return false
     }
   }, 'Headers must be a JSON object with string values.'),
-  replace_headers: z.boolean(),
 })
 
 export type ServerFormValues = z.infer<typeof serverSchema>

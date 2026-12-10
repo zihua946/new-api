@@ -384,7 +384,7 @@ export function MarketplacePage() {
                     <h2 className='text-muted-foreground mb-3 text-sm'>
                       {t('Market')}
                     </h2>
-                    <div className='grid grid-cols-1 gap-x-6 gap-y-2 lg:grid-cols-2'>
+                    <div className='flex flex-col gap-2'>
                       {market.map(renderServer)}
                     </div>
                   </section>
@@ -422,7 +422,6 @@ export function MarketplacePage() {
                   method: 'POST',
                   path: '/api/mcp/personal',
                   body: JSON.stringify(value),
-                  verify: true,
                   connectSaved: true,
                   enterMine: true,
                 })
@@ -457,7 +456,6 @@ export function MarketplacePage() {
                   method: 'POST',
                   path: '/api/mcp/personal/import',
                   body,
-                  verify: true,
                   connectSaved: true,
                   enterMine: true,
                 })

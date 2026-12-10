@@ -75,6 +75,7 @@ export function EditServerDialog(
     queryKey: ['mcp', 'details', userID, props.admin, props.id],
     queryFn: () => serverDetails(props.id, props.admin === true),
     staleTime: 0,
+    gcTime: 0,
     refetchOnWindowFocus: false,
   })
   if (query.isPending || query.isFetching || query.isError) {
@@ -108,8 +109,7 @@ export function ServerDialog(props: ServerDialogProps) {
       url: props.server?.url ?? '',
       timeout: props.server?.timeout ?? 60,
       enabled: props.server?.enabled ?? true,
-      headers: '{}',
-      replace_headers: !props.server?.has_headers,
+      headers: JSON.stringify(props.server?.headers ?? {}),
     },
   })
   const values = form.watch()
@@ -117,7 +117,6 @@ export function ServerDialog(props: ServerDialogProps) {
   const urlChanged = Boolean(
     props.server && values.url.trim() !== props.server.url
   )
-  const preservingHeaders = props.server?.has_headers && !values.replace_headers
   let headers: Record<string, string> = {}
   try {
     headers = JSON.parse(values.headers) as Record<string, string>
@@ -131,9 +130,7 @@ export function ServerDialog(props: ServerDialogProps) {
           type: 'http',
           url: values.url,
           ...(values.timeout !== 60 ? { timeout: values.timeout } : {}),
-          ...(!preservingHeaders && Object.keys(headers).length
-            ? { headers }
-            : {}),
+          ...(Object.keys(headers).length ? { headers } : {}),
         },
       },
     },
@@ -151,16 +148,13 @@ export function ServerDialog(props: ServerDialogProps) {
       timeout: value.timeout,
       enabled: props.admin ? value.enabled : true,
       revision: props.server?.revision,
-      ...(value.replace_headers
-        ? { headers: JSON.parse(value.headers) as Record<string, string> }
-        : {}),
+      headers: JSON.parse(value.headers) as Record<string, string>,
     })
   }
   const pasteHeaders = async () => {
     try {
       const pasted = parseHeaders(await navigator.clipboard.readText())
       form.setValue('headers', pasted, { shouldValidate: true })
-      form.setValue('replace_headers', true)
     } catch (error) {
       handleServerError(
         error,
@@ -273,10 +267,22 @@ export function ServerDialog(props: ServerDialogProps) {
               className='rounded-full'
               placeholder='https://example.com/mcp'
               aria-required='true'
-              {...form.register('url')}
+              {...form.register('url', {
+                onChange: () => {
+                  if (props.server)
+                    form.setValue('headers', '{}', { shouldValidate: true })
+                },
+              })}
               aria-invalid={Boolean(errors.url)}
               disabled={props.pending}
             />
+            {urlChanged && props.server?.has_headers && (
+              <FieldDescription>
+                {t(
+                  'Changing the server URL clears saved headers. Enter headers for the new address if needed.'
+                )}
+              </FieldDescription>
+            )}
             {errors.url?.message && (
               <FieldDescription role='alert'>
                 {t(errors.url.message)}
@@ -300,79 +306,25 @@ export function ServerDialog(props: ServerDialogProps) {
                 {t('Paste')}
               </Button>
             </div>
-            {preservingHeaders ? (
-              <>
-                {(props.server?.header_names?.length
-                  ? props.server.header_names
-                  : ['Authorization']
-                ).map((name) => (
-                  <div key={name} className='grid grid-cols-2 gap-2'>
-                    <Input
-                      aria-label={t('Header name')}
-                      value={name}
-                      readOnly
-                      className='rounded-full'
-                    />
-                    <Input
-                      aria-label={t('Saved header value')}
-                      value='••••••••'
-                      readOnly
-                      className='rounded-full'
-                    />
-                  </div>
-                ))}
-                <FieldDescription>
-                  {urlChanged
-                    ? t(
-                        'Changing the server URL clears saved headers. Enter headers for the new address if needed.'
-                      )
-                    : t(
-                        'Saved headers are configured. Leave them unchanged to keep their values.'
-                      )}
-                </FieldDescription>
-                <div className='flex flex-wrap gap-2'>
-                  <Button
-                    type='button'
-                    variant='ghost'
-                    disabled={props.pending}
-                    onClick={() => form.setValue('replace_headers', true)}
-                  >
-                    {t('Replace saved headers')}
-                  </Button>
-                  <Button
-                    type='button'
-                    variant='ghost'
-                    disabled={props.pending}
-                    onClick={() => {
-                      form.setValue('headers', '{}')
-                      form.setValue('replace_headers', true)
-                    }}
-                  >
-                    {t('Clear saved headers')}
-                  </Button>
-                </div>
-              </>
-            ) : (
-              <JsonEditor
-                compact
-                value={values.headers}
-                onChange={(value) =>
-                  form.setValue('headers', value || '{}', {
-                    shouldValidate: true,
-                  })
-                }
-                valueType='string'
-                trimValues={false}
-                caseInsensitiveKeys
-                onValidityChange={setHeadersValid}
-                keyLabel={t('Header name')}
-                valueLabel={t('Header value')}
-                keyPlaceholder='Authorization'
-                valuePlaceholder='Bearer your-token'
-                addLabel={t('Add Header')}
-                disabled={props.pending}
-              />
-            )}
+            <JsonEditor
+              compact
+              value={values.headers}
+              onChange={(value) =>
+                form.setValue('headers', value || '{}', {
+                  shouldValidate: true,
+                })
+              }
+              valueType='string'
+              trimValues={false}
+              caseInsensitiveKeys
+              onValidityChange={setHeadersValid}
+              keyLabel={t('Header name')}
+              valueLabel={t('Header value')}
+              keyPlaceholder='Authorization'
+              valuePlaceholder='Bearer your-token'
+              addLabel={t('Add Header')}
+              disabled={props.pending}
+            />
             {errors.headers?.message && (
               <FieldDescription role='alert'>
                 {t(errors.headers.message)}
@@ -442,13 +394,6 @@ export function ServerDialog(props: ServerDialogProps) {
                   {t('Copy')}
                 </CopyButton>
               </div>
-              {preservingHeaders && (
-                <FieldDescription>
-                  {t(
-                    'Saved secrets are omitted from this preview. Add your credentials before using the copied configuration.'
-                  )}
-                </FieldDescription>
-              )}
               <pre
                 aria-label={t('JSON preview')}
                 className='bg-muted max-h-52 overflow-auto rounded-2xl p-4 text-xs break-all whitespace-pre-wrap'

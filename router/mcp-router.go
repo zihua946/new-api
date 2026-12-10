@@ -47,7 +47,7 @@ func SetMCPRouter(engine *gin.Engine) {
 	session.PUT("/connections/:id", middleware.UserCriticalRateLimit("mcp-connect"), controller.MCPConnect)
 	session.DELETE("/connections/:id", middleware.UserCriticalRateLimit("mcp-connect"), controller.MCPConnect)
 	admin := session.Group("", middleware.AdminAuth())
-	admin.GET("/servers/:id", middleware.RequirePermission(authz.MCPRead), controller.MCPServerDetails)
+	admin.GET("/servers/:id", middleware.RequirePermission(authz.MCPManage), controller.MCPServerDetails)
 	admin.GET("/servers", middleware.RequirePermission(authz.MCPRead), controller.MCPList)
 	admin.POST("/servers", middleware.RequirePermission(authz.MCPManage), controller.MCPWriteServer)
 	admin.POST("/servers/import", middleware.RequirePermission(authz.MCPManage), controller.MCPWriteServer)

@@ -63,6 +63,9 @@ func MCPWriteServer(c *gin.Context) {
 	scope := service.VerificationScopeMCPManage
 	if strings.Contains(c.FullPath(), "/personal") {
 		ownerID, scope = c.GetInt("id"), service.VerificationScopeMCPConnect
+		if c.Request.Method == http.MethodPost {
+			scope = ""
+		}
 	} else if c.Request.Method == http.MethodPost || c.Request.Method == http.MethodDelete {
 		scope = ""
 	}

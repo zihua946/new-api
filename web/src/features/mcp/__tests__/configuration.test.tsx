@@ -23,8 +23,8 @@ import { expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 
-import { ConnectionDetails } from '../connection-details'
 import { MCPConnectionControls } from '../connection-controls'
+import { ConnectionDetails } from '../connection-details'
 import { importServerNames, parseHeaders } from '../schema'
 import { ServerCard } from '../server-card'
 import { EditServerDialog, ImportDialog, ServerDialog } from '../server-dialog'
@@ -78,51 +78,67 @@ test('creating a server rejects missing fields and submits the entered remote co
   )
 })
 
-test.each([false, true])('editing with admin=%s shows and copies saved headers and blocks pending actions', async (admin) => {
-  const user = userEvent.setup()
-  const clipboard = vi.spyOn(navigator.clipboard, 'writeText')
-  const onSave = vi.fn().mockResolvedValue(undefined)
-  const props = {
-    admin,
-    hidden: false,
-    pending: false,
-    onClose: vi.fn(),
-    onSave,
-    server: {
-      id: 'server',
-      name: 'Credit',
-      url: 'https://example.com/mcp',
-      type: 'streamable-http',
-      auth_mode: 'oauth',
-      timeout: 60,
-      enabled: true,
-      status: 'disconnected' as const,
-      revision: 'revision',
-      gateway_url: 'https://gateway.example/mcp/server',
-      has_headers: true,
-      headers: { Authorization: 'Bearer upstream-secret' },
-      has_client: true,
-    },
+test.each([false, true])(
+  'editing with admin=%s shows and copies saved headers and blocks pending actions',
+  async (admin) => {
+    const user = userEvent.setup()
+    const clipboard = vi.spyOn(navigator.clipboard, 'writeText')
+    const onSave = vi.fn().mockResolvedValue(undefined)
+    const props = {
+      admin,
+      hidden: false,
+      pending: false,
+      onClose: vi.fn(),
+      onSave,
+      server: {
+        id: 'server',
+        name: 'Credit',
+        url: 'https://example.com/mcp',
+        type: 'streamable-http',
+        auth_mode: 'oauth',
+        timeout: 60,
+        enabled: true,
+        status: 'disconnected' as const,
+        revision: 'revision',
+        gateway_url: 'https://gateway.example/mcp/server',
+        has_headers: true,
+        headers: { Authorization: 'Bearer upstream-secret' },
+        has_client: true,
+      },
+    }
+    const { rerender } = render(<ServerDialog {...props} />)
+    expect(screen.getByRole('textbox', { name: 'Header value' })).toHaveValue(
+      'Bearer upstream-secret'
+    )
+    expect(
+      screen.queryByRole('button', { name: 'Replace saved headers' })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Clear saved headers' })
+    ).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Add Header' })).toBeEnabled()
+    expect(screen.getByLabelText('JSON preview')).toHaveTextContent(
+      'Bearer upstream-secret'
+    )
+    await user.click(screen.getByRole('button', { name: 'Copy configuration' }))
+    await waitFor(() => expect(clipboard).toHaveBeenCalled())
+    expect(
+      JSON.parse(clipboard.mock.calls[0][0]).mcpServers.Credit
+    ).toMatchObject({ url: props.server.url, headers: props.server.headers })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
+    expect(onSave.mock.calls[0][0]).toHaveProperty(
+      'headers',
+      props.server.headers
+    )
+    expect(onSave.mock.calls[0][0]).not.toHaveProperty('oauth_client')
+    expect(onSave.mock.calls[0][0]).toHaveProperty('revision', 'revision')
+    rerender(<ServerDialog {...props} pending />)
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()
+    expect(screen.getByRole('textbox', { name: 'Server URL' })).toBeDisabled()
   }
-  const { rerender } = render(<ServerDialog {...props} />)
-  expect(screen.getByRole('textbox', { name: 'Header value' })).toHaveValue('Bearer upstream-secret')
-  expect(screen.queryByRole('button', { name: 'Replace saved headers' })).not.toBeInTheDocument()
-  expect(screen.queryByRole('button', { name: 'Clear saved headers' })).not.toBeInTheDocument()
-  expect(screen.getByRole('button', { name: 'Add Header' })).toBeEnabled()
-  expect(screen.getByLabelText('JSON preview')).toHaveTextContent('Bearer upstream-secret')
-  await user.click(screen.getByRole('button', { name: 'Copy configuration' }))
-  await waitFor(() => expect(clipboard).toHaveBeenCalled())
-  expect(JSON.parse(clipboard.mock.calls[0][0]).mcpServers.Credit).toMatchObject({ url: props.server.url, headers: props.server.headers })
-  fireEvent.click(screen.getByRole('button', { name: 'Save' }))
-  await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
-  expect(onSave.mock.calls[0][0]).toHaveProperty('headers', props.server.headers)
-  expect(onSave.mock.calls[0][0]).not.toHaveProperty('oauth_client')
-  expect(onSave.mock.calls[0][0]).toHaveProperty('revision', 'revision')
-  rerender(<ServerDialog {...props} pending />)
-  expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
-  expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()
-  expect(screen.getByRole('textbox', { name: 'Server URL' })).toBeDisabled()
-})
+)
 
 test('import accepts remote servers and rejects local commands, unsupported fields and invalid values', () => {
   expect(
@@ -279,9 +295,9 @@ test('changing the upstream URL clears old credentials from the form, preview an
   expect(screen.getByRole('textbox', { name: 'Server name' })).toHaveValue(
     'My tools'
   )
-  expect(
-    screen.getByRole('textbox', { name: 'Header value' })
-  ).toHaveValue('Bearer old-secret')
+  expect(screen.getByRole('textbox', { name: 'Header value' })).toHaveValue(
+    'Bearer old-secret'
+  )
   await user.clear(
     screen.getByRole('spinbutton', { name: 'Timeout (seconds)' })
   )
@@ -495,24 +511,43 @@ test('editing waits for fresh backend configuration before showing a cached serv
     'https://example.com/latest'
   )
   view.unmount()
-  await waitFor(() => expect(client.getQueryData(['mcp', 'details', undefined, undefined, 'personal'])).toBeUndefined())
+  await waitFor(() =>
+    expect(
+      client.getQueryData(['mcp', 'details', undefined, undefined, 'personal'])
+    ).toBeUndefined()
+  )
   client.clear()
 })
-
 
 test('connection configuration uses the gateway URL and platform key placeholder instead of upstream credentials', async () => {
   const user = userEvent.setup()
   const clipboard = vi.spyOn(navigator.clipboard, 'writeText')
-  render(<ConnectionDetails server={{
-    id: 'personal', name: 'Tools', type: 'streamable-http', enabled: true,
-    status: 'connected', has_headers: true, has_client: false,
-    url: 'https://upstream.example/mcp', gateway_url: 'https://gateway.example/mcp/personal',
-    headers: { Authorization: 'Bearer upstream-secret' },
-  }} pending={false} onClose={vi.fn()} onCheck={vi.fn()} onAuthorize={vi.fn()} />)
+  render(
+    <ConnectionDetails
+      server={{
+        id: 'personal',
+        name: 'Tools',
+        type: 'streamable-http',
+        enabled: true,
+        status: 'connected',
+        has_headers: true,
+        has_client: false,
+        url: 'https://upstream.example/mcp',
+        gateway_url: 'https://gateway.example/mcp/personal',
+        headers: { Authorization: 'Bearer upstream-secret' },
+      }}
+      pending={false}
+      onClose={vi.fn()}
+      onCheck={vi.fn()}
+      onAuthorize={vi.fn()}
+    />
+  )
   await user.click(screen.getByRole('button', { name: 'Copy to clipboard' }))
   await waitFor(() => expect(clipboard).toHaveBeenCalled())
   expect(JSON.parse(clipboard.mock.calls[0][0]).mcpServers.Tools).toEqual({
-    type: 'http', url: 'https://gateway.example/mcp/personal', headers: { Authorization: 'Bearer YOUR_API_KEY' },
+    type: 'http',
+    url: 'https://gateway.example/mcp/personal',
+    headers: { Authorization: 'Bearer YOUR_API_KEY' },
   })
   expect(clipboard.mock.calls[0][0]).not.toContain('upstream-secret')
 })

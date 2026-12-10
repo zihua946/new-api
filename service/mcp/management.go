@@ -28,24 +28,25 @@ type ServerInput struct {
 }
 
 type ServerView struct {
-	ID                  string   `json:"id"`
-	Source              string   `json:"source"`
-	Description         string   `json:"description"`
-	AuthorizationStatus string   `json:"authorization_status"`
-	CheckStatus         string   `json:"check_status"`
-	HeaderNames         []string `json:"header_names,omitempty"`
-	Name                string   `json:"name"`
-	Type                string   `json:"type"`
-	GatewayURL          string   `json:"gateway_url"`
-	Status              string   `json:"status"`
-	URL                 string   `json:"url,omitempty"`
-	AuthMode            string   `json:"auth_mode,omitempty"`
-	Timeout             int      `json:"timeout,omitempty"`
-	Enabled             bool     `json:"enabled"`
-	Revision            string   `json:"revision,omitempty"`
-	HasHeaders          bool     `json:"has_headers"`
-	HasConnection       bool     `json:"has_connection"`
-	HasClient           bool     `json:"has_client"`
+	Headers             map[string]string `json:"headers,omitempty"`
+	ID                  string            `json:"id"`
+	Source              string            `json:"source"`
+	Description         string            `json:"description"`
+	AuthorizationStatus string            `json:"authorization_status"`
+	CheckStatus         string            `json:"check_status"`
+	HeaderNames         []string          `json:"header_names,omitempty"`
+	Name                string            `json:"name"`
+	Type                string            `json:"type"`
+	GatewayURL          string            `json:"gateway_url"`
+	Status              string            `json:"status"`
+	URL                 string            `json:"url,omitempty"`
+	AuthMode            string            `json:"auth_mode,omitempty"`
+	Timeout             int               `json:"timeout,omitempty"`
+	Enabled             bool              `json:"enabled"`
+	Revision            string            `json:"revision,omitempty"`
+	HasHeaders          bool              `json:"has_headers"`
+	HasConnection       bool              `json:"has_connection"`
+	HasClient           bool              `json:"has_client"`
 }
 
 type ServerPage struct {
@@ -170,6 +171,7 @@ func ServerDetails(id string, ownerID int) (*ServerView, error) {
 		if err = open(server.HeadersCipher, "headers:"+server.ID, &headers); err != nil {
 			return nil, err
 		}
+		view.Headers = headers
 		for name := range headers {
 			view.HeaderNames = append(view.HeaderNames, name)
 		}

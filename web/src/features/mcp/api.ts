@@ -39,6 +39,7 @@ export interface MCPServer {
     | 'reauthorize'
   check_status?: 'unknown' | 'ok' | 'error'
   header_names?: string[]
+  headers?: Record<string, string>
   enabled: boolean
   url?: string
   auth_mode?: string
