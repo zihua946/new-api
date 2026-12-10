@@ -47,8 +47,14 @@ func Gateway(c *gin.Context) {
 		return
 	}
 	c.Set("id", user.Id)
-	server, err := model.GetMCPServerForUser(c.Param("id"), user.Id)
-	if err != nil || !server.Enabled {
+	requestPath := c.Request.URL.EscapedPath()
+	id := requestPath[strings.LastIndex(requestPath, "/")+1:]
+	if !validServerID(id) {
+		GatewayError(c, fail(404, "MCP server is unavailable."))
+		return
+	}
+	server, err := model.GetMCPServerForUser(id, user.Id)
+	if err != nil || !server.Enabled || requestPath != "/mcp"+server.GatewayPath+"/"+server.ID {
 		GatewayError(c, fail(404, "MCP server is unavailable."))
 		return
 	}

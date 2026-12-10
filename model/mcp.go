@@ -21,6 +21,7 @@ type MCPServer struct {
 	OwnerUserID   int       `json:"-" gorm:"not null;default:0;index"`
 	Description   string    `json:"description" gorm:"type:text"`
 	URL           string    `json:"url" gorm:"type:text;not null"`
+	GatewayPath   string    `json:"-" gorm:"type:text"`
 	AuthMode      string    `json:"auth_mode" gorm:"type:varchar(16);not null"`
 	Timeout       int       `json:"timeout"`
 	Enabled       bool      `json:"enabled"`

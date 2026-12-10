@@ -142,12 +142,12 @@ func MCPWriteServer(c *gin.Context) {
 		server, err = mcpsvc.NormalizeServer(input, existing)
 		if err == nil {
 			server.OwnerUserID = ownerID
-			serverID = server.ID
 			if existing == nil {
 				err = mcpsvc.CreateServers([]*model.MCPServer{server})
 			} else {
 				err = model.UpdateMCPServer(server, input.Revision)
 			}
+			serverID = server.ID
 		}
 	}
 	if err != nil {

@@ -55,7 +55,7 @@ func SetMCPRouter(engine *gin.Engine) {
 	admin.DELETE("/servers/:id", middleware.RequirePermission(authz.MCPManage), controller.MCPWriteServer)
 	// Keep the data path outside dashboard gzip and model relay middleware.
 	proxy := engine.Group("/mcp", gate, middleware.RouteTag("mcp"), middleware.GlobalAPIRateLimit())
-	proxy.POST("/:id", mcpsvc.Gateway)
-	proxy.GET("/:id", mcpsvc.Gateway)
-	proxy.DELETE("/:id", mcpsvc.Gateway)
+	proxy.POST("/*path", mcpsvc.Gateway)
+	proxy.GET("/*path", mcpsvc.Gateway)
+	proxy.DELETE("/*path", mcpsvc.Gateway)
 }

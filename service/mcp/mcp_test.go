@@ -264,12 +264,16 @@ func gateway(t *testing.T, userID int) (*gin.Engine, string) {
 	require.NoError(t, model.DB.Create(&model.Token{UserId: userID, Key: key, Name: "mcp-key", Status: common.TokenStatusEnabled, ExpiredTime: -1, UnlimitedQuota: true}).Error)
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
-	engine.Any("/mcp/:id", mcp.Gateway)
+	engine.Any("/mcp/*path", mcp.Gateway)
 	return engine, "sk-" + key
 }
 
 func invoke(engine http.Handler, id, key, method, session string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(http.MethodPost, "/mcp/"+id, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"`+method+`"}`))
+	path := "/mcp/" + id
+	if server, err := model.GetMCPServer(id); err == nil {
+		path = "/mcp" + server.GatewayPath + "/" + id
+	}
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"`+method+`"}`))
 	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
@@ -326,6 +330,171 @@ func TestMCPAuthorizationAndGatewayIsolation(t *testing.T) {
 	assert.EqualValues(t, 1, up.Registration.Load(), "all users and reconnections reuse the client registration")
 	w = invoke(engine, server.ID, key, "tools/list", session)
 	assert.Equal(t, 404, w.Code, "a new grant invalidates earlier MCP session handles")
+}
+
+func TestMCPReadableGatewayAddresses(t *testing.T) {
+	fixture(t)
+	for _, tc := range []struct{ upstream, prefix string }{
+		{"https://agent.example/mcp/regulation/stream", "/mcp/regulation/stream/"},
+		{"https://agent.example/mcp/regulation/stream/?token=upstream-secret", "/mcp/regulation/stream/"},
+		{"https://agent.example/api/mcp/search", "/mcp/api/mcp/search/"},
+		{"https://agent.example/mcp/mcp/search", "/mcp/mcp/search/"},
+		{"https://agent.example/mcp", "/mcp/"},
+		{"https://agent.example/", "/mcp/"},
+		{"https://agent.example/mcp/%E6%B3%95%E5%BE%8B", "/mcp/%E6%B3%95%E5%BE%8B/"},
+		{"https://agent.example/mcp/a%2Fb", "/mcp/a%2Fb/"},
+		{"https://agent.example/mcp/a/%2e%2e/b", "/mcp/"},
+	} {
+		t.Run(tc.upstream, func(t *testing.T) {
+			server := addServer(t, tc.upstream, "none")
+			assert.Regexp(t, `^[a-z0-9]{8}$`, server.ID)
+			details, err := mcp.ServerDetails(server.ID, 0)
+			require.NoError(t, err)
+			assert.Equal(t, "https://gateway.example"+tc.prefix+server.ID, details.GatewayURL)
+			assert.NotContains(t, details.GatewayURL, "upstream-secret")
+			updated, err := mcp.NormalizeServer(mcp.ServerInput{Name: "Renamed", URL: "https://other.example/changed", Enabled: true}, server)
+			require.NoError(t, err)
+			require.NoError(t, model.UpdateMCPServer(updated, server.Revision))
+			after, err := mcp.ServerDetails(server.ID, 0)
+			require.NoError(t, err)
+			assert.Equal(t, details.GatewayURL, after.GatewayURL, "published addresses survive upstream and name changes")
+		})
+	}
+}
+
+func TestMCPGatewayValidatesTheWholeReadablePath(t *testing.T) {
+	user, identity := fixture(t)
+	up := mockUpstream(t)
+	headers := map[string]string{"Authorization": "Bearer upstream-header"}
+	server, err := mcp.NormalizeServer(mcp.ServerInput{Name: "Tools", URL: up.URL + "/mcp/a/b", AuthMode: "headers", Headers: &headers, Enabled: true}, nil)
+	require.NoError(t, err)
+	require.NoError(t, mcp.CreateServers([]*model.MCPServer{server}))
+	_, err = mcp.StartConnection(context.Background(), server.ID, identity.AuthSessionIdentity)
+	require.NoError(t, err)
+	_, key := gateway(t, user.Id)
+	engine := gin.New()
+	router.SetMCPRouter(engine)
+	for _, method := range []string{http.MethodPost, http.MethodGet, http.MethodDelete} {
+		request := httptest.NewRequest(method, "/mcp/a/b/"+server.ID, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		request.Header.Set("Authorization", "Bearer "+key)
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, request)
+		assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	}
+	for _, path := range []string{"/mcp/" + server.ID, "/mcp/forged/" + server.ID, "/mcp/a/b/" + uuid.NewString(), "/mcp/a/b/A2345678"} {
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.Header.Set("Authorization", "Bearer "+key)
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, request)
+		assert.Equal(t, http.StatusNotFound, response.Code, path)
+	}
+	response := httptest.NewRecorder()
+	engine.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/mcp/a/b/"+server.ID, nil))
+	assert.Equal(t, http.StatusUnauthorized, response.Code)
+	require.NoError(t, model.PauseMCPConnection(user.Id, server.ID))
+	assert.Equal(t, http.StatusForbidden, invoke(engine, server.ID, key, "tools/list", "").Code)
+	assert.EqualValues(t, 3, up.Calls.Load(), "invalid routes and disabled connections never reach the upstream")
+}
+
+func TestMCPServerIDCollisionsRetryWithoutLosingCredentials(t *testing.T) {
+	user, _ := fixture(t)
+	headers := map[string]string{"Authorization": "Bearer saved-header"}
+	server, err := mcp.NormalizeServer(mcp.ServerInput{Name: "Original", URL: "https://example.com/mcp/regulation/stream", Headers: &headers, Enabled: true}, nil)
+	require.NoError(t, err)
+	require.NoError(t, mcp.CreateServers([]*model.MCPServer{server}))
+	first, second := *server, *server
+	first.Name, first.OwnerUserID = "First copy", user.Id
+	second.Name, second.OwnerUserID = "Second copy", user.Id
+	require.NoError(t, mcp.CreateServers([]*model.MCPServer{&first, &second}))
+	assert.NotEqual(t, first.ID, second.ID)
+	for _, copy := range []*model.MCPServer{&first, &second} {
+		assert.NotEqual(t, server.ID, copy.ID)
+		assert.Regexp(t, `^[a-z0-9]{8}$`, copy.ID)
+		details, err := mcp.ServerDetails(copy.ID, user.Id)
+		require.NoError(t, err)
+		assert.Equal(t, headers, details.Headers)
+		assert.Equal(t, "https://gateway.example/mcp/regulation/stream/"+copy.ID, details.GatewayURL)
+		_, err = model.GetMCPConnection(user.Id, copy.ID)
+		require.NoError(t, err)
+	}
+	original, err := mcp.ServerDetails(server.ID, 0)
+	require.NoError(t, err)
+	assert.Equal(t, "Original", original.Name)
+	assert.Equal(t, headers, original.Headers)
+}
+
+func TestMCPAddressMigrationPreservesHeaderConnectionsAndSchema(t *testing.T) {
+	user, identity := fixture(t)
+	up := mockUpstream(t)
+	headers := map[string]string{"Authorization": "Bearer upstream-header"}
+	legacy, err := mcp.NormalizeServer(mcp.ServerInput{Name: "Legacy", URL: up.URL + "/mcp/a/b", AuthMode: "headers", Headers: &headers, Enabled: true}, &model.MCPServer{ID: uuid.NewString()})
+	require.NoError(t, err)
+	require.NoError(t, model.DB.Create(legacy).Error)
+	_, err = mcp.StartConnection(context.Background(), legacy.ID, identity.AuthSessionIdentity)
+	require.NoError(t, err)
+	connection, err := model.GetMCPConnection(user.Id, legacy.ID)
+	require.NoError(t, err)
+	// The previously deployed schema has no stored public path.
+	require.NoError(t, model.DB.Migrator().DropColumn(&model.MCPServer{}, "gateway_path"))
+	var migrated model.MCPServer
+	for range 2 {
+		require.NoError(t, model.DB.AutoMigrate(&model.MCPServer{}, &model.MCPUserConnection{}))
+		require.NoError(t, mcp.MigrateServerAddresses())
+		var servers []model.MCPServer
+		require.NoError(t, model.DB.Find(&servers).Error)
+		require.Len(t, servers, 1)
+		if migrated.ID != "" {
+			assert.Equal(t, migrated.ID, servers[0].ID, "restarting must not regenerate short IDs")
+		}
+		migrated = servers[0]
+		assert.Regexp(t, `^[a-z0-9]{8}$`, migrated.ID)
+		details, err := mcp.ServerDetails(migrated.ID, 0)
+		require.NoError(t, err)
+		assert.Equal(t, headers, details.Headers)
+		assert.Equal(t, "https://gateway.example/mcp/a/b/"+migrated.ID, details.GatewayURL)
+		loaded, err := model.GetMCPConnection(user.Id, migrated.ID)
+		require.NoError(t, err)
+		assert.Equal(t, connection.ID, loaded.ID)
+		assert.True(t, loaded.Enabled)
+		duplicate := *loaded
+		duplicate.ID = uuid.NewString()
+		require.Error(t, model.DB.Create(&duplicate).Error)
+	}
+	_, err = model.GetMCPServer(legacy.ID)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	engine, key := gateway(t, user.Id)
+	assert.Equal(t, http.StatusOK, invoke(engine, migrated.ID, key, "tools/list", "").Code)
+	assert.Equal(t, http.StatusNotFound, invoke(engine, legacy.ID, key, "tools/list", "").Code)
+}
+
+func TestMCPAddressMigrationInvalidatesOldOAuthCallbacks(t *testing.T) {
+	for _, authorized := range []bool{false, true} {
+		t.Run(fmt.Sprint(authorized), func(t *testing.T) {
+			user, identity := fixture(t)
+			up := mockUpstream(t)
+			legacy, err := mcp.NormalizeServer(mcp.ServerInput{Name: "OAuth", URL: up.URL + "/mcp", AuthMode: "oauth", Enabled: true}, &model.MCPServer{ID: uuid.NewString()})
+			require.NoError(t, err)
+			require.NoError(t, model.DB.Create(legacy).Error)
+			flow := start(t, legacy, identity, up)
+			if authorized {
+				complete(t, legacy, flow, up)
+			}
+			require.NoError(t, mcp.MigrateServerAddresses())
+			_, err = mcp.CompleteConnection(context.Background(), legacy.ID, flow.State, flow.Cookie, "authorization-code", up.URL, "")
+			require.Error(t, err)
+			var migrated model.MCPServer
+			require.NoError(t, model.DB.First(&migrated).Error)
+			assert.Empty(t, migrated.ClientCipher)
+			connection, err := model.GetMCPConnection(user.Id, migrated.ID)
+			require.NoError(t, err)
+			assert.False(t, connection.Enabled)
+			assert.Empty(t, connection.GrantCipher)
+			fresh := start(t, &migrated, identity, up)
+			complete(t, &migrated, fresh, up)
+			engine, key := gateway(t, user.Id)
+			assert.Equal(t, http.StatusOK, invoke(engine, migrated.ID, key, "tools/list", "").Code)
+		})
+	}
 }
 
 func TestMCPOAuthRejectsExpiredRevokedAndMixedUpFlows(t *testing.T) {
