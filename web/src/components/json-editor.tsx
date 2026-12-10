@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Code, Table, Plus, Trash2 } from 'lucide-react'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { JsonCodeEditor } from '@/components/json-code-editor'
@@ -98,6 +98,7 @@ export function JsonEditor({
       : parsed
   })
   const [jsonValue, setJsonValue] = useState(value)
+  const nextRowID = useRef(0)
 
   useEffect(() => {
     if (!onValidityChange) return
@@ -160,7 +161,7 @@ export function JsonEditor({
 
   const handleAddRow = () => {
     const newRow: EditorRow = {
-      id: crypto.randomUUID(),
+      id: `new-${nextRowID.current++}`,
       key: '',
       value: '',
     }

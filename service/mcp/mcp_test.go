@@ -1132,6 +1132,98 @@ func TestMCPConnectionRouteRequiresSessionAndCSRF(t *testing.T) {
 	}
 }
 
+func TestMCPGatewayCORS(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	t.Setenv("MCP_ENABLED", "true")
+	t.Setenv("MCP_PUBLIC_BASE_URL", "https://gateway.example")
+	t.Setenv("MCP_ALLOWED_ORIGINS", "https://knownyet.com")
+	engine := gin.New()
+	router.SetMCPRouter(engine)
+	for _, tc := range []struct {
+		name, method, origin string
+		status               int
+		allowed              bool
+	}{
+		{"allowed preflight", http.MethodOptions, "https://knownyet.com", http.StatusNoContent, true},
+		{"public origin preflight", http.MethodOptions, "https://gateway.example", http.StatusNoContent, true},
+		{"allowed origin still needs API key", http.MethodPost, "https://knownyet.com", http.StatusUnauthorized, true},
+		{"unlisted origin preflight", http.MethodOptions, "https://evil.example", http.StatusForbidden, false},
+		{"suffix is not allowed", http.MethodOptions, "https://knownyet.com.evil.example", http.StatusForbidden, false},
+		{"subdomain is not implicitly allowed", http.MethodOptions, "https://www.knownyet.com", http.StatusForbidden, false},
+		{"unlisted origin request", http.MethodPost, "https://evil.example", http.StatusForbidden, false},
+		{"server request without Origin still needs API key", http.MethodPost, "", http.StatusUnauthorized, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := httptest.NewRequest(tc.method, "/mcp/ab12cd34", nil)
+			request.Header.Set("Origin", tc.origin)
+			if tc.method == http.MethodOptions {
+				request.Header.Set("Access-Control-Request-Method", "POST")
+				request.Header.Set("Access-Control-Request-Headers", "authorization,content-type,mcp-session-id,mcp-protocol-version,mcp-param-region")
+			}
+			response := httptest.NewRecorder()
+			engine.ServeHTTP(response, request)
+			assert.Equal(t, tc.status, response.Code)
+			assert.Empty(t, response.Header().Get("Access-Control-Allow-Credentials"))
+			if !tc.allowed {
+				assert.Empty(t, response.Header().Get("Access-Control-Allow-Origin"))
+				return
+			}
+			assert.Equal(t, tc.origin, response.Header().Get("Access-Control-Allow-Origin"))
+			assert.Contains(t, response.Header().Values("Vary"), "Origin")
+			if tc.method == http.MethodOptions {
+				assert.Contains(t, response.Header().Get("Access-Control-Allow-Methods"), "POST")
+				assert.Contains(t, response.Header().Get("Access-Control-Allow-Methods"), "DELETE")
+				assert.Contains(t, response.Header().Get("Access-Control-Allow-Headers"), "Authorization")
+				assert.Contains(t, response.Header().Get("Access-Control-Allow-Headers"), "*")
+			} else {
+				assert.Contains(t, response.Header().Get("Access-Control-Expose-Headers"), "Mcp-Session-Id")
+				assert.Contains(t, response.Header().Get("Access-Control-Expose-Headers"), "Www-Authenticate")
+			}
+		})
+	}
+	t.Setenv("MCP_ENABLED", "false")
+	request := httptest.NewRequest(http.MethodOptions, "/mcp/ab12cd34", nil)
+	request.Header.Set("Origin", "https://knownyet.com")
+	response := httptest.NewRecorder()
+	engine.ServeHTTP(response, request)
+	assert.Equal(t, http.StatusNotFound, response.Code)
+	assert.Empty(t, response.Header().Get("Access-Control-Allow-Origin"))
+}
+
+func TestMCPGatewayCORSExposesProxiedSessionAndPreservesRevocation(t *testing.T) {
+	user, identity := fixture(t)
+	t.Setenv("MCP_ALLOWED_ORIGINS", "https://knownyet.com")
+	up := mockUpstream(t)
+	server := addServer(t, up.URL+"/mcp", "oauth")
+	flow := start(t, server, identity, up)
+	complete(t, server, flow, up)
+	_, key := gateway(t, user.Id)
+	engine := gin.New()
+	router.SetMCPRouter(engine)
+	request := httptest.NewRequest(http.MethodPost, "/mcp/"+server.ID,
+		strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize"}`))
+	request.Header.Set("Authorization", "Bearer "+key)
+	request.Header.Set("Origin", "https://knownyet.com")
+	request.Header.Set("Mcp-Method", "initialize")
+	response := httptest.NewRecorder()
+	engine.ServeHTTP(response, request)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Equal(t, "https://knownyet.com", response.Header().Get("Access-Control-Allow-Origin"))
+	assert.Contains(t, response.Header().Get("Access-Control-Expose-Headers"), "Mcp-Session-Id")
+	assert.NotEmpty(t, response.Header().Get("Mcp-Session-Id"))
+	assert.Empty(t, response.Header().Get("Set-Cookie"))
+
+	require.NoError(t, model.DisconnectMCPConnection(user.Id, server.ID))
+	request = httptest.NewRequest(http.MethodPost, "/mcp/"+server.ID, nil)
+	request.Header.Set("Authorization", "Bearer "+key)
+	request.Header.Set("Origin", "https://knownyet.com")
+	response = httptest.NewRecorder()
+	engine.ServeHTTP(response, request)
+	assert.Equal(t, http.StatusForbidden, response.Code)
+	assert.Equal(t, "https://knownyet.com", response.Header().Get("Access-Control-Allow-Origin"))
+	assert.EqualValues(t, 1, up.Calls.Load())
+}
+
 func TestMCPLiveDiscovery(t *testing.T) {
 	target := os.Getenv("MCP_TEST_LIVE_URL")
 	if target == "" {

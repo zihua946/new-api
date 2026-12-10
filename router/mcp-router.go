@@ -7,6 +7,7 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/service/authz"
 	mcpsvc "github.com/QuantumNous/new-api/service/mcp"
+	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
 )
 
@@ -54,7 +55,16 @@ func SetMCPRouter(engine *gin.Engine) {
 	admin.PUT("/servers/:id", middleware.RequirePermission(authz.MCPManage), controller.MCPWriteServer)
 	admin.DELETE("/servers/:id", middleware.RequirePermission(authz.MCPManage), controller.MCPWriteServer)
 	// Keep the data path outside dashboard gzip and model relay middleware.
-	proxy := engine.Group("/mcp", gate, middleware.RouteTag("mcp"), middleware.GlobalAPIRateLimit())
+	// Browser clients use explicit API keys, not dashboard cookies. Allow the
+	// protocol's extensible Mcp-Param-* headers; Authorization needs an explicit
+	// entry because CORS header wildcards never cover it.
+	proxy := engine.Group("/mcp", gate, cors.New(cors.Config{
+		AllowOriginFunc: mcpsvc.AllowedOrigin,
+		AllowMethods:    []string{http.MethodGet, http.MethodPost, http.MethodDelete, http.MethodOptions},
+		AllowHeaders:    []string{"Authorization", "*"},
+		ExposeHeaders:   []string{"Mcp-Session-Id", "Mcp-Protocol-Version", "WWW-Authenticate", "Retry-After"},
+	}), middleware.RouteTag("mcp"), middleware.GlobalAPIRateLimit())
+	proxy.OPTIONS("/*path", func(c *gin.Context) { c.Status(http.StatusNoContent) })
 	proxy.POST("/*path", mcpsvc.Gateway)
 	proxy.GET("/*path", mcpsvc.Gateway)
 	proxy.DELETE("/*path", mcpsvc.Gateway)
