@@ -443,6 +443,12 @@ func TestMCPAddressMigrationPreservesHeaderConnectionsAndSchema(t *testing.T) {
 	require.NoError(t, err)
 	// The previously deployed schema has no stored public path.
 	require.NoError(t, model.DB.Migrator().DropColumn(&model.MCPServer{}, "gateway_path"))
+	// Startup uses a fresh connection pool. Discard prepared SELECT * plans
+	// from the old-schema process before applying the new schema.
+	sqlDB, err := model.DB.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxIdleConns(0)
+	sqlDB.SetMaxIdleConns(1)
 	var migrated model.MCPServer
 	for range 2 {
 		require.NoError(t, model.DB.AutoMigrate(&model.MCPServer{}, &model.MCPUserConnection{}))
