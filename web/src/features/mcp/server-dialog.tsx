@@ -17,9 +17,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ClipboardPaste } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
@@ -71,6 +71,15 @@ export function EditServerDialog(
 ) {
   const { t } = useTranslation()
   const userID = useAuthStore((state) => state.auth.user?.id)
+  const queryClient = useQueryClient()
+  useEffect(() => {
+    return () => {
+      queryClient.removeQueries({
+        queryKey: ['mcp', 'details', userID, props.admin, props.id],
+        exact: true,
+      })
+    }
+  }, [queryClient, userID, props.admin, props.id])
   const query = useQuery({
     queryKey: ['mcp', 'details', userID, props.admin, props.id],
     queryFn: () => serverDetails(props.id, props.admin === true),

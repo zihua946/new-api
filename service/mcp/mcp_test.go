@@ -25,6 +25,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/router"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/authz"
 	mcp "github.com/QuantumNous/new-api/service/mcp"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -1568,4 +1569,47 @@ func TestMCPPersonalCreationRequiresSessionAndCSRFWithoutProof(t *testing.T) {
 	engine.ServeHTTP(response, req)
 	assert.Equal(t, http.StatusUnauthorized, response.Code)
 	assert.NotContains(t, response.Body.String(), "personal-secret")
+}
+
+func TestMCPSharedHeadersRequireManagePermission(t *testing.T) {
+	user, identity := fixture(t)
+	require.NoError(t, model.DB.Migrator().DropTable(&model.CasbinRule{}, &model.AuthzRole{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.CasbinRule{}, &model.AuthzRole{}))
+	previousMaster, previousSecret := common.IsMasterNode, common.SessionSecret
+	common.IsMasterNode, common.SessionSecret = true, "mcp-permission-test-secret"
+	t.Cleanup(func() {
+		common.IsMasterNode, common.SessionSecret = previousMaster, previousSecret
+	})
+	require.NoError(t, authz.Init(model.DB))
+	t.Cleanup(func() { require.NoError(t, authz.ClearUserAuthorization(user.Id)) })
+	require.NoError(t, model.DB.Model(user).Update("role", common.RoleAdminUser).Error)
+	token, _, err := service.IssueAccessToken(identity.AuthSessionIdentity)
+	require.NoError(t, err)
+	headers := map[string]string{"Authorization": "Bearer shared-secret"}
+	server, err := mcp.NormalizeServer(mcp.ServerInput{Name: "Shared", URL: "https://example.com/mcp", Headers: &headers, Enabled: true}, nil)
+	require.NoError(t, err)
+	require.NoError(t, mcp.CreateServers([]*model.MCPServer{server}))
+	engine := gin.New()
+	router.SetMCPRouter(engine)
+	for _, manage := range []bool{false, true, false} {
+		require.NoError(t, authz.SetUserPermissions(user.Id, authz.PermissionsMap{"mcp": {
+			authz.ActionRead: true, authz.ActionSensitiveWrite: manage,
+		}}))
+		for _, path := range []string{"/api/mcp/servers", "/api/mcp/servers/" + server.ID} {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			response := httptest.NewRecorder()
+			engine.ServeHTTP(response, req)
+			if path == "/api/mcp/servers" {
+				assert.Equal(t, http.StatusOK, response.Code)
+				assert.NotContains(t, response.Body.String(), "shared-secret")
+			} else if manage {
+				assert.Equal(t, http.StatusOK, response.Code)
+				assert.Contains(t, response.Body.String(), "Bearer shared-secret")
+			} else {
+				assert.Equal(t, http.StatusForbidden, response.Code)
+				assert.NotContains(t, response.Body.String(), "shared-secret")
+			}
+		}
+	}
 }
