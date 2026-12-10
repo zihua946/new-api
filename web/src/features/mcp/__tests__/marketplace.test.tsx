@@ -81,26 +81,29 @@ const market = {
   gateway_url: 'https://gateway.example/mcp/market',
 }
 
-test('a successful OAuth callback preserves the server ID and checks the connection', async () => {
-  vi.spyOn(api, 'get').mockResolvedValue({
-    data: { success: true, data: { items: [], total: 0, mine_total: 0 } },
-  })
-  const request = vi.spyOn(api, 'request').mockResolvedValue({
-    data: { success: true, data: {} },
-  })
+test.each(['ab12cd34', '23456723', '01234567'])(
+  'a successful OAuth callback preserves server ID %s and checks the connection',
+  async (serverID) => {
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: { success: true, data: { items: [], total: 0, mine_total: 0 } },
+    })
+    const request = vi.spyOn(api, 'request').mockResolvedValue({
+      data: { success: true, data: {} },
+    })
 
-  await renderMarketplace('mine', '&oauth=success&server=ab12cd34')
+    await renderMarketplace('mine', `&oauth=success&server=${serverID}`)
 
-  await waitFor(() =>
-    expect(request).toHaveBeenCalledWith(
-      expect.objectContaining({
-        method: 'POST',
-        url: '/api/mcp/connections/ab12cd34/check',
-      })
+    await waitFor(() =>
+      expect(request).toHaveBeenCalledWith(
+        expect.objectContaining({
+          method: 'POST',
+          url: `/api/mcp/connections/${serverID}/check`,
+        })
+      )
     )
-  )
-  expect(request).toHaveBeenCalledTimes(1)
-})
+    expect(request).toHaveBeenCalledTimes(1)
+  }
+)
 
 test.each([
   '&oauth=failed&server=ab12cd34',
