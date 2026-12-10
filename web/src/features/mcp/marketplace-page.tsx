@@ -476,7 +476,6 @@ export function MarketplacePage() {
               method: 'DELETE',
               path: `/api/mcp/${personal ? 'personal' : 'subscriptions'}/${server.id}`,
               body: JSON.stringify({ revision: server.revision }),
-              verify: personal,
             })
           }}
         />

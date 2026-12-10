@@ -1755,6 +1755,62 @@ func TestMCPPersonalCreationRequiresSessionAndCSRFWithoutProof(t *testing.T) {
 	assert.NotContains(t, response.Body.String(), "personal-secret")
 }
 
+func TestMCPPersonalDeletionRequiresOwnerSessionAndCSRFWithoutProof(t *testing.T) {
+	user, identity := fixture(t)
+	model.LOG_DB = model.DB
+	previous := common.SessionSecret
+	common.SessionSecret = "mcp-personal-delete-test-secret"
+	t.Cleanup(func() { common.SessionSecret = previous })
+	token, _, err := service.IssueAccessToken(identity.AuthSessionIdentity)
+	require.NoError(t, err)
+	server, err := mcp.NormalizeServer(mcp.ServerInput{Name: "Personal", URL: "https://example.com/mcp"}, nil)
+	require.NoError(t, err)
+	server.OwnerUserID = user.Id
+	require.NoError(t, mcp.CreateServers([]*model.MCPServer{server}))
+	engine := gin.New()
+	router.SetMCPRouter(engine)
+	path := "/api/mcp/personal/" + server.ID
+	body := fmt.Sprintf(`{"revision":%q}`, server.Revision)
+	for _, tc := range []struct {
+		name, token, origin, csrf, site, body string
+		status                                int
+	}{
+		{"anonymous", "", "https://gateway.example", "1", "same-origin", body, http.StatusUnauthorized},
+		{"foreign origin", token, "https://attacker.example", "1", "same-origin", body, http.StatusForbidden},
+		{"missing csrf header", token, "https://gateway.example", "", "same-origin", body, http.StatusForbidden},
+		{"cross site", token, "https://gateway.example", "1", "cross-site", body, http.StatusForbidden},
+		{"stale revision", token, "https://gateway.example", "1", "same-origin", `{"revision":"stale"}`, http.StatusConflict},
+		{"other owner", token, "https://gateway.example", "1", "same-origin", body, http.StatusNotFound},
+		{"owner without proof", token, "https://gateway.example", "1", "same-origin", body, http.StatusOK},
+		{"repeated delete", token, "https://gateway.example", "1", "same-origin", body, http.StatusNotFound},
+		{"revoked session", token, "https://gateway.example", "1", "same-origin", body, http.StatusUnauthorized},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "other owner" {
+				require.NoError(t, model.DB.Model(server).Update("owner_user_id", user.Id+1).Error)
+				defer func() { require.NoError(t, model.DB.Model(server).Update("owner_user_id", user.Id).Error) }()
+			}
+			if tc.name == "revoked session" {
+				revoked, err := model.RevokeUserSession(user.Id, identity.SessionID, "test")
+				require.NoError(t, err)
+				require.True(t, revoked)
+			}
+			req := httptest.NewRequest(http.MethodDelete, path, strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+			req.Header.Set("Origin", tc.origin)
+			req.Header.Set("X-MCP-Request", tc.csrf)
+			req.Header.Set("Sec-Fetch-Site", tc.site)
+			response := httptest.NewRecorder()
+			engine.ServeHTTP(response, req)
+			require.Equal(t, tc.status, response.Code, response.Body.String())
+		})
+	}
+	_, err = model.GetMCPServer(server.ID)
+	assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	_, err = model.GetMCPConnection(user.Id, server.ID)
+	assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+}
+
 func TestMCPSharedHeadersRequireManagePermission(t *testing.T) {
 	user, identity := fixture(t)
 	require.NoError(t, model.DB.Migrator().DropTable(&model.CasbinRule{}, &model.AuthzRole{}))

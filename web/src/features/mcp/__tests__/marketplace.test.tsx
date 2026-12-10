@@ -24,7 +24,7 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -262,6 +262,74 @@ test.each(['manual', 'json'] as const)(
       url: mode === 'manual' ? '/api/mcp/personal' : '/api/mcp/personal/import',
     })
     expect(config.headers).not.toHaveProperty('X-Security-Proof')
+    expect(
+      screen.queryByRole('dialog', { name: 'Security verification' })
+    ).not.toBeInTheDocument()
+  }
+)
+
+test.each(['personal', 'marketplace'] as const)(
+  'removing a %s server submits after confirmation without security verification',
+  async (source) => {
+    const user = userEvent.setup()
+    let removed = false
+    const get = vi.spyOn(api, 'get').mockImplementation(async () => ({
+      data: {
+        success: true,
+        data: {
+          items: removed
+            ? []
+            : [
+                {
+                  ...market,
+                  source,
+                  has_connection: true,
+                  revision: 'original',
+                },
+              ],
+          total: removed ? 0 : 1,
+          mine_total: removed ? 0 : 1,
+        },
+      },
+    }))
+    const request = vi.spyOn(api, 'request').mockImplementation(async () => {
+      removed = true
+      return { data: { success: true, data: {} } }
+    })
+    await renderMarketplace('mine')
+    await user.click(
+      await screen.findByRole('button', { name: 'Remove Market tools' })
+    )
+    let dialog = within(
+      await screen.findByRole('alertdialog', { name: 'Remove MCP server' })
+    )
+    await user.click(dialog.getByRole('button', { name: 'Cancel' }))
+    expect(request).not.toHaveBeenCalled()
+    await user.click(
+      screen.getByRole('button', { name: 'Remove Market tools' })
+    )
+    dialog = within(
+      await screen.findByRole('alertdialog', { name: 'Remove MCP server' })
+    )
+    await user.click(dialog.getByRole('button', { name: 'Continue' }))
+    await waitFor(() => expect(request).toHaveBeenCalledOnce())
+    expect(request.mock.calls[0][0]).toMatchObject({
+      method: 'DELETE',
+      url: `/api/mcp/${source === 'personal' ? 'personal' : 'subscriptions'}/market`,
+      data: '{"revision":"original"}',
+      headers: { 'X-MCP-Request': '1' },
+    })
+    expect(request.mock.calls[0][0]?.headers).not.toHaveProperty(
+      'X-Security-Proof'
+    )
+    expect(get.mock.calls.some(([url]) => url === '/api/verify/methods')).toBe(
+      false
+    )
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('article', { name: 'Market tools' })
+      ).not.toBeInTheDocument()
+    )
     expect(
       screen.queryByRole('dialog', { name: 'Security verification' })
     ).not.toBeInTheDocument()
