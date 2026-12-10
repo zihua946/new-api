@@ -519,7 +519,7 @@ test('editing waits for fresh backend configuration before showing a cached serv
   client.clear()
 })
 
-test('connection configuration uses the gateway URL and platform key placeholder instead of upstream credentials', async () => {
+test('connection details keep only the gateway copy action and omit connection actions', async () => {
   const user = userEvent.setup()
   const clipboard = vi.spyOn(navigator.clipboard, 'writeText')
   render(
@@ -530,6 +530,7 @@ test('connection configuration uses the gateway URL and platform key placeholder
         type: 'streamable-http',
         enabled: true,
         status: 'connected',
+        has_connection: true,
         has_headers: true,
         has_client: false,
         url: 'https://upstream.example/mcp',
@@ -542,12 +543,49 @@ test('connection configuration uses the gateway URL and platform key placeholder
       onAuthorize={vi.fn()}
     />
   )
-  await user.click(screen.getByRole('button', { name: 'Copy to clipboard' }))
-  await waitFor(() => expect(clipboard).toHaveBeenCalled())
-  expect(JSON.parse(clipboard.mock.calls[0][0]).mcpServers.Tools).toEqual({
-    type: 'http',
-    url: 'https://gateway.example/mcp/personal',
-    headers: { Authorization: 'Bearer YOUR_API_KEY' },
-  })
-  expect(clipboard.mock.calls[0][0]).not.toContain('upstream-secret')
+  expect(screen.queryByText('Copy configuration')).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Check connection' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Reconnect' })
+  ).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Copy gateway URL' }))
+  await waitFor(() =>
+    expect(clipboard).toHaveBeenCalledWith(
+      'https://gateway.example/mcp/personal'
+    )
+  )
 })
+
+test.each([
+  ['connected', 'error', 'Connected'],
+  ['paused', 'ok', 'Not connected'],
+  ['disconnected', 'ok', 'Not connected'],
+  ['reauthorize', 'ok', 'Not connected'],
+  ['unavailable', 'ok', 'Not connected'],
+] as const)(
+  'connection details for %s ignore the previous %s check and show %s',
+  (status, checkStatus, expected) => {
+    render(
+      <ConnectionDetails
+        server={{
+          id: 'server',
+          name: 'Tools',
+          type: 'streamable-http',
+          enabled: true,
+          status,
+          check_status: checkStatus,
+          gateway_url: 'https://gateway.example/mcp/server',
+          has_headers: false,
+          has_client: false,
+        }}
+        pending={false}
+        onClose={vi.fn()}
+        onCheck={vi.fn()}
+        onAuthorize={vi.fn()}
+      />
+    )
+    expect(screen.getByText(expected, { exact: true })).toBeVisible()
+  }
+)

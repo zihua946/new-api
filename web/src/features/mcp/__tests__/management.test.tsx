@@ -92,6 +92,11 @@ test('saving a new shared server submits directly from the form', async () => {
   await user.click(
     await screen.findByRole('button', { name: 'Add MCP server' })
   )
+  await user.click(
+    await screen.findByRole('menuitem', {
+      name: 'Manually enter configuration',
+    })
+  )
   const dialog = within(
     await screen.findByRole('dialog', { name: 'Add MCP server' })
   )
@@ -134,5 +139,45 @@ test('confirming deletion submits directly from the confirmation dialog', async 
   })
   expect(request.mock.calls[0][0]?.headers).not.toHaveProperty(
     'X-Security-Proof'
+  )
+})
+
+test('the single add entry imports JSON and closes after a successful submission', async () => {
+  const user = userEvent.setup()
+  const request = vi.spyOn(api, 'request').mockResolvedValue({
+    data: { success: true, data: { ids: ['server'] } },
+  })
+  await renderManagement([])
+  const add = await screen.findByRole('button', { name: 'Add MCP server' })
+  expect(
+    screen.queryByRole('button', { name: 'Import JSON' })
+  ).not.toBeInTheDocument()
+  expect(add).toHaveAttribute('aria-expanded', 'false')
+  add.focus()
+  await user.keyboard('{Enter}')
+  expect(add).toHaveAttribute('aria-expanded', 'true')
+  await user.click(
+    await screen.findByRole('menuitem', { name: 'Paste JSON configuration' })
+  )
+  const dialog = within(
+    await screen.findByRole('dialog', { name: 'Import MCP configuration' })
+  )
+  expect(dialog.getByRole('button', { name: 'Import' })).toBeDisabled()
+  const configuration = JSON.stringify({
+    mcpServers: { Tools: { url: server.url } },
+  })
+  await user.click(
+    dialog.getByRole('textbox', { name: 'MCP JSON configuration' })
+  )
+  await user.paste(configuration)
+  await user.click(dialog.getByRole('button', { name: 'Import' }))
+  await waitFor(() => expect(request).toHaveBeenCalledOnce())
+  expect(request.mock.calls[0][0]).toMatchObject({
+    method: 'POST',
+    url: '/api/mcp/servers/import',
+    data: configuration,
+  })
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   )
 })
