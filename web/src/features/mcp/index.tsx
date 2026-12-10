@@ -41,6 +41,7 @@ import { hasPermission } from '@/lib/admin-permissions'
 import { handleServerError } from '@/lib/handle-server-error'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { AddServerMenu } from './add-server-menu'
 import {
   listServers,
   mutateServer,
@@ -141,18 +142,11 @@ function AdministrationMCPPage(props: { admin: boolean }) {
             {props.admin ? t('MCP Management') : t('MCP Marketplace')}
           </h1>
           {props.admin && enabled && canManage && (
-            <div className='flex gap-2'>
-              <Button
-                variant='outline'
-                disabled={pending}
-                onClick={() => setImporting(true)}
-              >
-                {t('Import JSON')}
-              </Button>
-              <Button disabled={pending} onClick={() => setEditing('new')}>
-                {t('Add MCP server')}
-              </Button>
-            </div>
+            <AddServerMenu
+              pending={pending}
+              onManual={() => setEditing('new')}
+              onImport={() => setImporting(true)}
+            />
           )}
         </div>
         {loading && <LoadingState />}

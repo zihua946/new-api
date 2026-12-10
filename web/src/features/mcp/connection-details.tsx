@@ -20,16 +20,12 @@ import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
 import { Dialog } from '@/components/dialog'
-import { Button } from '@/components/ui/button'
 
 import type { MCPServer } from './api'
 
 export function ConnectionDetails(props: {
   server: MCPServer
-  pending: boolean
   onClose: () => void
-  onCheck: () => void
-  onAuthorize: () => void
 }) {
   const { t } = useTranslation()
   let authorization = t('Not authorized')
@@ -42,24 +38,8 @@ export function ConnectionDetails(props: {
   if (props.server.authorization_status === 'reauthorize') {
     authorization = t('Authorization required again')
   }
-  let connection = t('Not checked')
-  if (props.server.check_status === 'ok') {
-    connection = t('Connection successful')
-  }
-  if (props.server.check_status === 'error') connection = t('Connection failed')
-  const configuration = JSON.stringify(
-    {
-      mcpServers: {
-        [props.server.name]: {
-          type: 'http',
-          url: props.server.gateway_url,
-          headers: { Authorization: 'Bearer YOUR_API_KEY' },
-        },
-      },
-    },
-    null,
-    2
-  )
+  const connection =
+    props.server.status === 'connected' ? t('Connected') : t('Not connected')
   return (
     <Dialog
       open
@@ -68,29 +48,6 @@ export function ConnectionDetails(props: {
       }}
       title={props.server.name}
       description={props.server.description}
-      footer={
-        <>
-          {props.server.has_connection && (
-            <Button
-              variant='outline'
-              disabled={props.pending || !props.server.enabled}
-              onClick={props.onCheck}
-            >
-              {props.pending
-                ? t('Checking connection…')
-                : t('Check connection')}
-            </Button>
-          )}
-          {props.server.has_connection && (
-            <Button
-              disabled={props.pending || !props.server.enabled}
-              onClick={props.onAuthorize}
-            >
-              {t('Reconnect')}
-            </Button>
-          )}
-        </>
-      }
     >
       <div className='flex flex-col gap-4'>
         <dl className='grid grid-cols-2 gap-3 text-sm'>
@@ -108,9 +65,6 @@ export function ConnectionDetails(props: {
             tooltip={t('Copy gateway URL')}
           />
         </div>
-        <CopyButton value={configuration} variant='outline' size='default'>
-          {t('Copy configuration')}
-        </CopyButton>
         <p className='text-muted-foreground text-sm'>
           {t(
             'Connect a server, then use its gateway URL with your platform API key. All your active API keys can access your connected servers.'

@@ -18,14 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useSearch } from '@tanstack/react-router'
-import {
-  ChevronDown,
-  FileJson,
-  Pencil,
-  Plus,
-  RefreshCw,
-  Search,
-} from 'lucide-react'
+import { RefreshCw, Search } from 'lucide-react'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -36,13 +29,6 @@ import { Main } from '@/components/layout/components/main'
 import { LoadingState } from '@/components/loading-state'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
@@ -55,6 +41,7 @@ import { formatNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { AddServerMenu } from './add-server-menu'
 import {
   listServers,
   mutateServer,
@@ -258,28 +245,11 @@ export function MarketplacePage() {
               >
                 <Search aria-hidden='true' />
               </Button>
-              <DropdownMenu>
-                <DropdownMenuTrigger
-                  render={<Button className='rounded-full px-5' />}
-                  disabled={pending}
-                >
-                  <Plus aria-hidden='true' />
-                  {t('Add MCP server')}
-                  <ChevronDown aria-hidden='true' />
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align='end' className='w-max'>
-                  <DropdownMenuGroup>
-                    <DropdownMenuItem onClick={() => setEditing('new')}>
-                      <Pencil aria-hidden='true' />
-                      {t('Manually enter configuration')}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => setImporting(true)}>
-                      <FileJson aria-hidden='true' />
-                      {t('Paste JSON configuration')}
-                    </DropdownMenuItem>
-                  </DropdownMenuGroup>
-                </DropdownMenuContent>
-              </DropdownMenu>
+              <AddServerMenu
+                pending={pending}
+                onManual={() => setEditing('new')}
+                onImport={() => setImporting(true)}
+              />
             </div>
           )}
         </div>
@@ -466,21 +436,7 @@ export function MarketplacePage() {
         {detailServer && (
           <ConnectionDetails
             server={detailServer}
-            pending={pending}
             onClose={() => setDetails(null)}
-            onCheck={() =>
-              mutation.mutate({
-                method: 'POST',
-                path: `/api/mcp/connections/${detailServer.id}/check`,
-              })
-            }
-            onAuthorize={() =>
-              mutation.mutate({
-                method: 'POST',
-                path: `/api/mcp/connections/${detailServer.id}`,
-                checkID: detailServer.id,
-              })
-            }
           />
         )}
         <ConfirmDialog

@@ -537,10 +537,7 @@ test('connection details keep only the gateway copy action and omit connection a
         gateway_url: 'https://gateway.example/mcp/personal',
         headers: { Authorization: 'Bearer upstream-secret' },
       }}
-      pending={false}
       onClose={vi.fn()}
-      onCheck={vi.fn()}
-      onAuthorize={vi.fn()}
     />
   )
   expect(screen.queryByText('Copy configuration')).not.toBeInTheDocument()
@@ -580,10 +577,7 @@ test.each([
           has_headers: false,
           has_client: false,
         }}
-        pending={false}
         onClose={vi.fn()}
-        onCheck={vi.fn()}
-        onAuthorize={vi.fn()}
       />
     )
     expect(screen.getByText(expected, { exact: true })).toBeVisible()
