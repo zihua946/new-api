@@ -202,6 +202,10 @@ test('My MCP servers groups personal and market services and opens the personal 
   expect(screen.getByRole('region', { name: 'Market' })).toHaveTextContent(
     'Market tools'
   )
+  for (const name of ['Custom tools', 'Market tools']) {
+    const list = screen.getByRole('article', { name }).parentElement
+    expect(list).toHaveClass('flex', 'flex-col')
+  }
   await user.click(screen.getByRole('button', { name: 'Edit Custom tools' }))
   expect(
     await screen.findByRole('textbox', { name: 'Server URL' })
@@ -210,4 +214,30 @@ test('My MCP servers groups personal and market services and opens the personal 
     screen.getByRole('spinbutton', { name: 'Timeout (seconds)' })
   ).toHaveValue(30)
   expect(get).toHaveBeenCalledWith('/api/mcp/personal/private')
+})
+
+
+test.each(['manual', 'json'] as const)('creating a personal server via %s submits without security verification', async (mode) => {
+  const user = userEvent.setup()
+  vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data: { items: [], total: 0, mine_total: 0 } } })
+  const request = vi.spyOn(api, 'request').mockResolvedValue({ data: { success: true, data: { id: 'personal' } } })
+  await renderMarketplace('mine')
+  await user.click(await screen.findByRole('button', { name: 'Add MCP server' }))
+  await user.click(await screen.findByRole('menuitem', { name: mode === 'manual' ? 'Manually enter configuration' : 'Paste JSON configuration' }))
+  if (mode === 'manual') {
+    await user.click(await screen.findByRole('textbox', { name: 'Server name' }))
+    await user.paste('Personal')
+    await user.click(screen.getByRole('textbox', { name: 'Server URL' }))
+    await user.paste('https://example.com/mcp')
+    await user.click(screen.getByRole('button', { name: 'Add' }))
+  } else {
+    await user.click(await screen.findByRole('textbox', { name: 'MCP JSON configuration' }))
+    await user.paste('{"mcpServers":{"Personal":{"url":"https://example.com/mcp"}}}')
+    await user.click(screen.getByRole('button', { name: 'Import' }))
+  }
+  await waitFor(() => expect(request).toHaveBeenCalled())
+  const config = request.mock.calls[0][0]
+  expect(config).toMatchObject({ method: 'POST', url: mode === 'manual' ? '/api/mcp/personal' : '/api/mcp/personal/import' })
+  expect(config.headers).not.toHaveProperty('X-Security-Proof')
+  expect(screen.queryByRole('dialog', { name: 'Security verification' })).not.toBeInTheDocument()
 })

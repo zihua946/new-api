@@ -23,6 +23,7 @@ import { expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 
+import { ConnectionDetails } from '../connection-details'
 import { MCPConnectionControls } from '../connection-controls'
 import { importServerNames, parseHeaders } from '../schema'
 import { ServerCard } from '../server-card'
@@ -77,9 +78,12 @@ test('creating a server rejects missing fields and submits the entered remote co
   )
 })
 
-test('editing preserves saved secrets unless replacement is explicitly selected and blocks pending actions', async () => {
+test.each([false, true])('editing with admin=%s shows and copies saved headers and blocks pending actions', async (admin) => {
+  const user = userEvent.setup()
+  const clipboard = vi.spyOn(navigator.clipboard, 'writeText')
   const onSave = vi.fn().mockResolvedValue(undefined)
   const props = {
+    admin,
     hidden: false,
     pending: false,
     onClose: vi.fn(),
@@ -96,13 +100,22 @@ test('editing preserves saved secrets unless replacement is explicitly selected 
       revision: 'revision',
       gateway_url: 'https://gateway.example/mcp/server',
       has_headers: true,
+      headers: { Authorization: 'Bearer upstream-secret' },
       has_client: true,
     },
   }
   const { rerender } = render(<ServerDialog {...props} />)
+  expect(screen.getByRole('textbox', { name: 'Header value' })).toHaveValue('Bearer upstream-secret')
+  expect(screen.queryByRole('button', { name: 'Replace saved headers' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Clear saved headers' })).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Add Header' })).toBeEnabled()
+  expect(screen.getByLabelText('JSON preview')).toHaveTextContent('Bearer upstream-secret')
+  await user.click(screen.getByRole('button', { name: 'Copy configuration' }))
+  await waitFor(() => expect(clipboard).toHaveBeenCalled())
+  expect(JSON.parse(clipboard.mock.calls[0][0]).mcpServers.Credit).toMatchObject({ url: props.server.url, headers: props.server.headers })
   fireEvent.click(screen.getByRole('button', { name: 'Save' }))
   await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
-  expect(onSave.mock.calls[0][0]).not.toHaveProperty('headers')
+  expect(onSave.mock.calls[0][0]).toHaveProperty('headers', props.server.headers)
   expect(onSave.mock.calls[0][0]).not.toHaveProperty('oauth_client')
   expect(onSave.mock.calls[0][0]).toHaveProperty('revision', 'revision')
   rerender(<ServerDialog {...props} pending />)
@@ -236,7 +249,7 @@ test('a server without a saved connection offers a switch but no reset action', 
   ).not.toBeInTheDocument()
 })
 
-test('a blank timeout uses sixty seconds and editing previews current values without saved secrets', async () => {
+test('changing the upstream URL clears old credentials from the form, preview and submission', async () => {
   const user = userEvent.setup()
   const onSave = vi.fn().mockResolvedValue(undefined)
   render(
@@ -259,6 +272,7 @@ test('a blank timeout uses sixty seconds and editing previews current values wit
         has_headers: true,
         has_client: false,
         header_names: ['Authorization'],
+        headers: { Authorization: 'Bearer old-secret' },
       }}
     />
   )
@@ -266,8 +280,8 @@ test('a blank timeout uses sixty seconds and editing previews current values wit
     'My tools'
   )
   expect(
-    screen.getByRole('textbox', { name: 'Saved header value' })
-  ).toHaveValue('••••••••')
+    screen.getByRole('textbox', { name: 'Header value' })
+  ).toHaveValue('Bearer old-secret')
   await user.clear(
     screen.getByRole('spinbutton', { name: 'Timeout (seconds)' })
   )
@@ -280,7 +294,7 @@ test('a blank timeout uses sixty seconds and editing previews current values wit
     'https://example.com/updated'
   )
   expect(screen.getByLabelText('JSON preview')).not.toHaveTextContent(
-    '••••••••'
+    'old-secret'
   )
   await user.click(screen.getByRole('button', { name: 'Save' }))
   await waitFor(() =>
@@ -292,10 +306,10 @@ test('a blank timeout uses sixty seconds and editing previews current values wit
       })
     )
   )
-  expect(onSave.mock.calls[0][0]).not.toHaveProperty('headers')
+  expect(onSave.mock.calls[0][0]).toHaveProperty('headers', {})
 })
 
-test('header rows reject duplicate names before submission and explicit clearing submits an empty object', async () => {
+test('deleting the saved header submits an empty object and newly added rows reject duplicate names', async () => {
   const user = userEvent.setup()
   const onSave = vi.fn().mockResolvedValue(undefined)
   render(
@@ -315,17 +329,19 @@ test('header rows reject duplicate names before submission and explicit clearing
         status: 'connected',
         gateway_url: '/mcp/personal',
         has_headers: true,
+        headers: { Authorization: 'Bearer remove-me' },
         has_client: false,
       }}
     />
   )
-  await user.click(screen.getByRole('button', { name: 'Clear saved headers' }))
+  await user.click(screen.getByRole('button', { name: 'Delete' }))
   await user.click(screen.getByRole('button', { name: 'Save' }))
   await waitFor(() =>
     expect(onSave).toHaveBeenCalledWith(
       expect.objectContaining({ headers: {} })
     )
   )
+  await user.click(screen.getByRole('button', { name: 'Add Header' }))
   await user.type(
     screen.getByRole('textbox', { name: 'Header name' }),
     'Authorization'
@@ -479,5 +495,24 @@ test('editing waits for fresh backend configuration before showing a cached serv
     'https://example.com/latest'
   )
   view.unmount()
+  await waitFor(() => expect(client.getQueryData(['mcp', 'details', undefined, undefined, 'personal'])).toBeUndefined())
   client.clear()
+})
+
+
+test('connection configuration uses the gateway URL and platform key placeholder instead of upstream credentials', async () => {
+  const user = userEvent.setup()
+  const clipboard = vi.spyOn(navigator.clipboard, 'writeText')
+  render(<ConnectionDetails server={{
+    id: 'personal', name: 'Tools', type: 'streamable-http', enabled: true,
+    status: 'connected', has_headers: true, has_client: false,
+    url: 'https://upstream.example/mcp', gateway_url: 'https://gateway.example/mcp/personal',
+    headers: { Authorization: 'Bearer upstream-secret' },
+  }} pending={false} onClose={vi.fn()} onCheck={vi.fn()} onAuthorize={vi.fn()} />)
+  await user.click(screen.getByRole('button', { name: 'Copy to clipboard' }))
+  await waitFor(() => expect(clipboard).toHaveBeenCalled())
+  expect(JSON.parse(clipboard.mock.calls[0][0]).mcpServers.Tools).toEqual({
+    type: 'http', url: 'https://gateway.example/mcp/personal', headers: { Authorization: 'Bearer YOUR_API_KEY' },
+  })
+  expect(clipboard.mock.calls[0][0]).not.toContain('upstream-secret')
 })
