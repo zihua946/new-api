@@ -1797,7 +1797,7 @@
     "Create team": "Create team",
     "Create Vendor": "Создать поставщика",
     "Create your first group to reuse model, tag, or endpoint selections anywhere in the dashboard.": "Создайте свою первую группу для повторного использования выбранных моделей, тегов или конечных точек в любом месте панели управления.",
-    "Create, edit and remove MCP servers after verification.": "Создание, изменение и удаление серверов MCP после проверки.",
+    "Create, edit and remove shared MCP servers.": "Создание, изменение и удаление общих серверов MCP.",
     "Create, edit, and delete API keys.": "Создание, изменение и удаление API-ключей.",
     "Create, edit, and delete deployments, and test connections.": "Создание, изменение и удаление развертываний, проверка подключений.",
     "Create, edit, and delete prefill groups.": "Создание, изменение и удаление групп автозаполнения.",

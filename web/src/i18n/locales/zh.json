@@ -1797,7 +1797,7 @@
     "Create team": "创建团队",
     "Create Vendor": "创建供应商",
     "Create your first group to reuse model, tag, or endpoint selections anywhere in the dashboard.": "创建您的第一个分组，以便在仪表板的任何位置重用模型、标签或端点选择。",
-    "Create, edit and remove MCP servers after verification.": "验证身份后创建、编辑和删除 MCP 服务。",
+    "Create, edit and remove shared MCP servers.": "创建、编辑和删除共享 MCP 服务。",
     "Create, edit, and delete API keys.": "创建、编辑和删除 API 密钥。",
     "Create, edit, and delete deployments, and test connections.": "创建、编辑和删除部署，并测试连接。",
     "Create, edit, and delete prefill groups.": "创建、编辑和删除预填充分组。",

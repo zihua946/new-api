@@ -97,7 +97,7 @@ function AdministrationMCPPage(props: { admin: boolean }) {
   })
   const mutation = useMutation({
     mutationFn: async (input: MutationInput) => {
-      if (!props.admin) {
+      if (input.method !== 'PUT') {
         return mutateServer(input.method, input.path, input.body)
       }
       const digest = await mutationDigest(input.body)
@@ -346,7 +346,7 @@ function AdministrationMCPPage(props: { admin: boolean }) {
           {editing === 'new' && (
             <ServerDialog
               admin
-              hidden={verification.isActive}
+              hidden={false}
               pending={pending}
               onClose={() => setEditing(null)}
               onSave={(value) =>
@@ -376,7 +376,7 @@ function AdministrationMCPPage(props: { admin: boolean }) {
           )}
           {importing && (
             <ImportDialog
-              hidden={verification.isActive}
+              hidden={false}
               pending={pending}
               onClose={() => setImporting(false)}
               onImport={(body) =>
@@ -390,7 +390,7 @@ function AdministrationMCPPage(props: { admin: boolean }) {
           )}
         </Suspense>
         <ConfirmDialog
-          open={Boolean(removing) && !verification.isActive}
+          open={Boolean(removing)}
           onOpenChange={(open) => {
             if (!open && !pending) setRemoving(null)
           }}

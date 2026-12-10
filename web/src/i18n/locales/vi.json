@@ -1797,7 +1797,7 @@
     "Create team": "Create team",
     "Create Vendor": "Tạo Nhà cung cấp",
     "Create your first group to reuse model, tag, or endpoint selections anywhere in the dashboard.": "Tạo nhóm đầu tiên của bạn để dùng lại các lựa chọn mô hình, thẻ hoặc điểm cuối ở bất cứ đâu trên bảng điều khiển.",
-    "Create, edit and remove MCP servers after verification.": "Tạo, sửa và xóa máy chủ MCP sau khi xác minh.",
+    "Create, edit and remove shared MCP servers.": "Tạo, chỉnh sửa và xóa máy chủ MCP dùng chung.",
     "Create, edit, and delete API keys.": "Tạo, chỉnh sửa và xóa khóa API.",
     "Create, edit, and delete deployments, and test connections.": "Tạo, chỉnh sửa, xóa triển khai và kiểm tra kết nối.",
     "Create, edit, and delete prefill groups.": "Tạo, chỉnh sửa và xóa nhóm điền sẵn.",

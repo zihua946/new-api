@@ -1797,7 +1797,7 @@
     "Create team": "Create team",
     "Create Vendor": "ベンダーを作成",
     "Create your first group to reuse model, tag, or endpoint selections anywhere in the dashboard.": "ダッシュボードのどこでもモデル、タグ、またはエンドポイントの選択を再利用するために、最初のグループを作成します。",
-    "Create, edit and remove MCP servers after verification.": "本人確認後に MCP サーバーを作成・編集・削除します。",
+    "Create, edit and remove shared MCP servers.": "共有 MCP サーバーを作成・編集・削除します。",
     "Create, edit, and delete API keys.": "API キーを作成、編集、削除します。",
     "Create, edit, and delete deployments, and test connections.": "デプロイの作成、編集、削除と接続テストを行います。",
     "Create, edit, and delete prefill groups.": "プリフィルグループを作成、編集、削除します。",

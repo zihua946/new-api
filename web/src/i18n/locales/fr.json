@@ -1797,7 +1797,7 @@
     "Create team": "Create team",
     "Create Vendor": "Créer un fournisseur",
     "Create your first group to reuse model, tag, or endpoint selections anywhere in the dashboard.": "Créez votre premier groupe pour réutiliser les sélections de modèles, de balises ou de points de terminaison n'importe où dans le tableau de bord.",
-    "Create, edit and remove MCP servers after verification.": "Créer, modifier et supprimer des serveurs MCP après vérification.",
+    "Create, edit and remove shared MCP servers.": "Créer, modifier et supprimer des serveurs MCP partagés.",
     "Create, edit, and delete API keys.": "Créer, modifier et supprimer des clés API.",
     "Create, edit, and delete deployments, and test connections.": "Créer, modifier et supprimer des déploiements, et tester les connexions.",
     "Create, edit, and delete prefill groups.": "Créer, modifier et supprimer des groupes de préremplissage.",

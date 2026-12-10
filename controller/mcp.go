@@ -58,34 +58,32 @@ func MCPList(c *gin.Context) {
 	common.ApiSuccess(c, result)
 }
 
-// The proof binds to the exact bytes, method and target that are sent by the UI.
-func mcpMutation(c *gin.Context, scope string) ([]byte, *model.AuthFlowAuthorization) {
+func MCPWriteServer(c *gin.Context) {
+	ownerID := 0
+	scope := service.VerificationScopeMCPManage
+	if strings.Contains(c.FullPath(), "/personal") {
+		ownerID, scope = c.GetInt("id"), service.VerificationScopeMCPConnect
+	} else if c.Request.Method == http.MethodPost || c.Request.Method == http.MethodDelete {
+		scope = ""
+	}
 	data, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, mcpsvc.MaxBody))
 	if err != nil {
 		mcpError(c, &mcpsvc.Failure{Status: 413, Message: "MCP request is too large."})
-		return nil, nil
-	}
-	digest := sha256.Sum256(data)
-	target := c.Request.Method + " " + c.Request.URL.Path
-	context, err := common.Marshal(map[string]string{"target": target, "digest": fmt.Sprintf("%x", digest)})
-	if err != nil {
-		mcpError(c, err)
-		return nil, nil
-	}
-	proof := middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: scope, Context: context})
-	return data, proof
-}
-
-func MCPWriteServer(c *gin.Context) {
-	ownerID, scope := 0, service.VerificationScopeMCPManage
-	if strings.Contains(c.FullPath(), "/personal") {
-		ownerID, scope = c.GetInt("id"), service.VerificationScopeMCPConnect
-	}
-	data, proof := mcpMutation(c, scope)
-	if proof == nil {
 		return
 	}
-	var err error
+	if scope != "" {
+		// Bind verification to the exact body, method and path of the request.
+		digest := sha256.Sum256(data)
+		target := c.Request.Method + " " + c.Request.URL.Path
+		context, err := common.Marshal(map[string]string{"target": target, "digest": fmt.Sprintf("%x", digest)})
+		if err != nil {
+			mcpError(c, err)
+			return
+		}
+		if middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: scope, Context: context}) == nil {
+			return
+		}
+	}
 	defer func() { mcpAudit(c, c.GetInt("id"), "mcp.server.manage", err == nil) }()
 	if strings.HasSuffix(c.FullPath(), "/import") {
 		var rows []*model.MCPServer
