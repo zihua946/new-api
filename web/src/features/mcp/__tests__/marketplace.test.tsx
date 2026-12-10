@@ -29,6 +29,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import { Route as MarketplaceRoute } from '@/routes/_authenticated/mcp-marketplace'
 
 import { MarketplacePage } from '../marketplace-page'
 
@@ -37,7 +38,10 @@ afterEach(() => {
   for (const client of clients.splice(0)) client.clear()
 })
 
-async function renderMarketplace(tab: 'marketplace' | 'mine') {
+async function renderMarketplace(
+  tab: 'marketplace' | 'mine',
+  callback = ''
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
@@ -48,14 +52,12 @@ async function renderMarketplace(tab: 'marketplace' | 'mine') {
     getParentRoute: () => root,
     path: '/mcp-marketplace',
     component: MarketplacePage,
-    validateSearch: (params: Record<string, unknown>) => ({
-      tab: params.tab === 'mine' ? 'mine' : 'marketplace',
-    }),
+    validateSearch: MarketplaceRoute.options.validateSearch,
   })
   const router = createRouter({
     routeTree: root.addChildren([route]),
     history: createMemoryHistory({
-      initialEntries: [`/mcp-marketplace?tab=${tab}`],
+      initialEntries: [`/mcp-marketplace?tab=${tab}${callback}`],
     }),
   })
   await router.load()
@@ -81,6 +83,47 @@ const market = {
   has_connection: false,
   gateway_url: 'https://gateway.example/mcp/market',
 }
+
+test('a successful OAuth callback preserves the server ID and checks the connection', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { items: [], total: 0, mine_total: 0 } },
+  })
+  const request = vi.spyOn(api, 'request').mockResolvedValue({
+    data: { success: true, data: {} },
+  })
+
+  await renderMarketplace('mine', '&oauth=success&server=ab12cd34')
+
+  await waitFor(() =>
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: 'POST',
+        url: '/api/mcp/connections/ab12cd34/check',
+      })
+    )
+  )
+  expect(request).toHaveBeenCalledTimes(1)
+})
+
+test.each([
+  '&oauth=failed&server=ab12cd34',
+  '&oauth=success',
+  '&oauth=success&server=short',
+  '&oauth=success&server=AB12CD34',
+  '&oauth=success&server=ab12cd345',
+  '&oauth=success&server=ab12%2F..%2F',
+  '&oauth=success&server=12345678-1234-4234-8234-123456789abc',
+])('callback %s does not check an unverified server ID', async (callback) => {
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { items: [], total: 0, mine_total: 0 } },
+  })
+  const request = vi.spyOn(api, 'request')
+
+  await renderMarketplace('mine', callback)
+
+  await screen.findByText('No MCP servers added yet')
+  expect(request).not.toHaveBeenCalled()
+})
 
 test.each([
   ['marketplace', 'Manually enter configuration', 'Add MCP server'],
