@@ -278,8 +278,9 @@ export function ServerDialog(props: ServerDialogProps) {
               aria-required='true'
               {...form.register('url', {
                 onChange: () => {
-                  if (props.server)
+                  if (props.server) {
                     form.setValue('headers', '{}', { shouldValidate: true })
+                  }
                 },
               })}
               aria-invalid={Boolean(errors.url)}
