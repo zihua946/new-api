@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -374,12 +375,18 @@ func TestMCPGatewayValidatesTheWholeReadablePath(t *testing.T) {
 	_, key := gateway(t, user.Id)
 	engine := gin.New()
 	router.SetMCPRouter(engine)
+	gatewayHTTP := httptest.NewServer(engine)
+	t.Cleanup(gatewayHTTP.Close)
 	for _, method := range []string{http.MethodPost, http.MethodGet, http.MethodDelete} {
-		request := httptest.NewRequest(method, "/mcp/a/b/"+server.ID, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		request, err := http.NewRequest(method, gatewayHTTP.URL+"/mcp/a/b/"+server.ID, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		require.NoError(t, err)
 		request.Header.Set("Authorization", "Bearer "+key)
-		response := httptest.NewRecorder()
-		engine.ServeHTTP(response, request)
-		assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		response, err := gatewayHTTP.Client().Do(request)
+		require.NoError(t, err)
+		body, err := io.ReadAll(response.Body)
+		response.Body.Close()
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, response.StatusCode, string(body))
 	}
 	for _, path := range []string{"/mcp/" + server.ID, "/mcp/forged/" + server.ID, "/mcp/a/b/" + uuid.NewString(), "/mcp/a/b/A2345678"} {
 		request := httptest.NewRequest(http.MethodGet, path, nil)
