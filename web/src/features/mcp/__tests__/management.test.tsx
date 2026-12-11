@@ -190,8 +190,9 @@ test('deleting the last server on page two keeps navigation back to the remainin
   let removed = false
   await renderManagement([server], 51)
   vi.mocked(api.get).mockImplementation(async (_url, config) => {
+    const params = config?.params as { page?: number } | undefined
     let items = [server]
-    if (config?.params.page === 2) {
+    if (params?.page === 2) {
       items = removed ? [] : [{ ...server, id: 'last', name: 'Last server' }]
     }
     return {

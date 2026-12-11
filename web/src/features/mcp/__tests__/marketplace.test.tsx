@@ -85,8 +85,9 @@ test('removing the last subscription on page two keeps navigation back to the re
   const user = userEvent.setup()
   let removed = false
   vi.spyOn(api, 'get').mockImplementation(async (_url, config) => {
+    const params = config?.params as { page?: number } | undefined
     let items = [{ ...market, has_connection: true }]
-    if (config?.params.page === 2) {
+    if (params?.page === 2) {
       items = removed
         ? []
         : [{ ...market, id: 'last', name: 'Last server', has_connection: true }]
