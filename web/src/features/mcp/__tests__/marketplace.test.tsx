@@ -454,6 +454,7 @@ test('canceling verification preserves personal edits without refreshing or writ
       success: true,
       data: {
         proof_token: 'edit-proof',
+        method: 'password',
         scope: 'mcp.connect',
         expires_at: Math.floor(Date.now() / 1000) + 60,
       },

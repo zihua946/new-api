@@ -117,7 +117,7 @@ function ServerConfigurationEditor(
         }}
         title={t('Edit MCP server')}
       >
-        {query.isPending || query.isFetching ? (
+        {!query.isError || query.isFetching ? (
           <LoadingState />
         ) : (
           <ErrorState onRetry={() => void query.refetch()} />

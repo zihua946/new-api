@@ -622,9 +622,15 @@ test.each(['success', 'failure'] as const)(
     const name = await screen.findByRole('textbox', { name: 'Server name' })
     await user.clear(name)
     await user.type(name, 'My draft')
-    const response =
-      Promise.withResolvers<Awaited<ReturnType<typeof api.get>>>()
-    get.mockReturnValueOnce(response.promise)
+    let resolve!: (value: Awaited<ReturnType<typeof api.get>>) => void
+    let reject!: (reason: Error) => void
+    const response = new Promise<Awaited<ReturnType<typeof api.get>>>(
+      (done, fail) => {
+        resolve = done
+        reject = fail
+      }
+    )
+    get.mockReturnValueOnce(response)
     let refresh: Promise<void>
     act(() => {
       refresh = client.invalidateQueries({ queryKey: ['mcp', 'details'] })
@@ -635,13 +641,13 @@ test.each(['success', 'failure'] as const)(
     )
     await act(async () => {
       if (outcome === 'success')
-        response.resolve({
+        resolve({
           data: {
             success: true,
             data: { ...server, name: 'Concurrent edit', revision: 'newer' },
           },
         } as Awaited<ReturnType<typeof api.get>>)
-      else response.reject(new Error('Temporary network failure'))
+      else reject(new Error('Temporary network failure'))
       await refresh!
     })
     expect(screen.getByRole('textbox', { name: 'Server name' })).toHaveValue(
