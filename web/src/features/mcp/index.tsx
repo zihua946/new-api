@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useNavigate, useSearch } from '@tanstack/react-router'
 import { lazy, Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -27,7 +26,6 @@ import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
 import { Main } from '@/components/layout/components/main'
 import { LoadingState } from '@/components/loading-state'
-import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -48,7 +46,6 @@ import {
   mutationDigest,
   type MCPServer,
 } from './api'
-import { MCPConnectionControls } from './connection-controls'
 import { MarketplacePage } from './marketplace-page'
 
 const ServerDialog = lazy(() =>
@@ -70,16 +67,12 @@ interface MutationInput {
 }
 
 export function MCPPage(props: { admin: boolean }) {
-  return props.admin ? <AdministrationMCPPage admin /> : <MarketplacePage />
+  return props.admin ? <AdministrationMCPPage /> : <MarketplacePage />
 }
 
-function AdministrationMCPPage(props: { admin: boolean }) {
+function AdministrationMCPPage() {
   const { t } = useTranslation()
   const { status, loading } = useStatus()
-  const navigate = useNavigate()
-  const searchParams = useSearch({ strict: false }) as {
-    oauth?: 'success' | 'failed'
-  }
   const user = useAuthStore((state) => state.auth.user)
   const canManage = hasPermission(user, 'mcp', 'sensitive_write')
   const verification = useSecureVerification()
@@ -92,8 +85,8 @@ function AdministrationMCPPage(props: { admin: boolean }) {
   const [removing, setRemoving] = useState<MCPServer | null>(null)
   const enabled = status?.mcp_enabled === true
   const query = useQuery({
-    queryKey: ['mcp', props.admin, page, filter],
-    queryFn: () => listServers(props.admin, page, filter),
+    queryKey: ['mcp', true, page, filter],
+    queryFn: () => listServers(true, page, filter),
     enabled,
   })
   const mutation = useMutation({
@@ -120,9 +113,6 @@ function AdministrationMCPPage(props: { admin: boolean }) {
       setImporting(false)
       setRemoving(null)
       await queryClient.invalidateQueries({ queryKey: ['mcp'] })
-      if (result.authorization_url) {
-        window.location.assign(result.authorization_url)
-      }
     },
   })
   const perform = async (input: MutationInput) => {
@@ -138,10 +128,8 @@ function AdministrationMCPPage(props: { admin: boolean }) {
     <Main>
       <div className='flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4 sm:p-6'>
         <div className='flex flex-wrap items-center justify-between gap-3'>
-          <h1 className='text-2xl font-semibold'>
-            {props.admin ? t('MCP Management') : t('MCP Marketplace')}
-          </h1>
-          {props.admin && enabled && canManage && (
+          <h1 className='text-2xl font-semibold'>{t('MCP Management')}</h1>
+          {enabled && canManage && (
             <AddServerMenu
               pending={pending}
               onManual={() => setEditing('new')}
@@ -155,37 +143,6 @@ function AdministrationMCPPage(props: { admin: boolean }) {
         )}
         {enabled && (
           <>
-            {!props.admin && (
-              <p className='text-muted-foreground text-sm'>
-                {t(
-                  'Connect a server, then use its gateway URL with your platform API key. All your active API keys can access your connected servers.'
-                )}
-              </p>
-            )}
-            {!props.admin && searchParams.oauth && (
-              <Alert
-                variant={
-                  searchParams.oauth === 'failed' ? 'destructive' : 'default'
-                }
-              >
-                <AlertDescription className='flex flex-wrap items-center justify-between gap-2'>
-                  {searchParams.oauth === 'success'
-                    ? t('MCP authorization completed.')
-                    : t(
-                        'MCP authorization failed or expired. Please reconnect.'
-                      )}
-                  <Button
-                    size='sm'
-                    variant='ghost'
-                    onClick={() =>
-                      void navigate({ to: '/mcp-marketplace', search: {} })
-                    }
-                  >
-                    {t('Dismiss')}
-                  </Button>
-                </AlertDescription>
-              </Alert>
-            )}
             <form
               className='flex gap-2'
               onSubmit={(event) => {
@@ -219,27 +176,14 @@ function AdministrationMCPPage(props: { admin: boolean }) {
                       {server.name}
                     </CardTitle>
                     <Badge variant='secondary' className='shrink-0'>
-                      {props.admin &&
-                        (server.enabled ? t('Enabled') : t('Disabled'))}
-                      {!props.admin &&
-                        server.status === 'connected' &&
-                        t('Connected')}
-                      {!props.admin &&
-                        server.status === 'paused' &&
-                        t('Disabled')}
-                      {!props.admin &&
-                        server.status !== 'connected' &&
-                        server.status !== 'paused' &&
-                        t('Not connected')}
+                      {server.enabled ? t('Enabled') : t('Disabled')}
                     </Badge>
                   </CardHeader>
                   <CardContent className='flex flex-col gap-3'>
                     <p className='text-muted-foreground text-sm'>
                       Streamable HTTP
                     </p>
-                    {props.admin && (
-                      <p className='text-sm break-all'>{server.url}</p>
-                    )}
+                    <p className='text-sm break-all'>{server.url}</p>
                     <div className='flex min-w-0 items-center gap-2'>
                       <code className='min-w-0 flex-1 text-xs break-all'>
                         {server.gateway_url}
@@ -249,68 +193,21 @@ function AdministrationMCPPage(props: { admin: boolean }) {
                         tooltip={t('Copy gateway URL')}
                       />
                     </div>
-                    {server.status === 'reauthorize' && (
-                      <p className='text-destructive text-sm'>
-                        {t('Authorize this MCP server again.')}
-                      </p>
-                    )}
                     <div className='flex flex-wrap gap-2'>
-                      {props.admin ? (
-                        <>
-                          <Button
-                            variant='outline'
-                            disabled={!canManage || pending}
-                            onClick={() => setEditing(server)}
-                          >
-                            {t('Edit')}
-                          </Button>
-                          <Button
-                            variant='destructive'
-                            disabled={!canManage || pending}
-                            onClick={() => setRemoving(server)}
-                          >
-                            {t('Delete')}
-                          </Button>
-                        </>
-                      ) : (
-                        <>
-                          <MCPConnectionControls
-                            server={server}
-                            pending={pending}
-                            onToggle={(checked) =>
-                              void perform({
-                                method: checked ? 'POST' : 'PUT',
-                                path: `/api/mcp/connections/${server.id}`,
-                                body: checked
-                                  ? '{}'
-                                  : JSON.stringify({ enabled: false }),
-                              })
-                            }
-                            onReset={() => setRemoving(server)}
-                          />
-                          <CopyButton
-                            variant='outline'
-                            size='default'
-                            value={JSON.stringify(
-                              {
-                                mcpServers: {
-                                  [server.name]: {
-                                    type: 'streamable-http',
-                                    url: server.gateway_url,
-                                    headers: {
-                                      Authorization: 'Bearer YOUR_API_KEY',
-                                    },
-                                  },
-                                },
-                              },
-                              null,
-                              2
-                            )}
-                          >
-                            {t('Copy configuration')}
-                          </CopyButton>
-                        </>
-                      )}
+                      <Button
+                        variant='outline'
+                        disabled={!canManage || pending}
+                        onClick={() => setEditing(server)}
+                      >
+                        {t('Edit')}
+                      </Button>
+                      <Button
+                        variant='destructive'
+                        disabled={!canManage || pending}
+                        onClick={() => setRemoving(server)}
+                      >
+                        {t('Delete')}
+                      </Button>
                     </div>
                   </CardContent>
                 </Card>
@@ -388,23 +285,15 @@ function AdministrationMCPPage(props: { admin: boolean }) {
           onOpenChange={(open) => {
             if (!open && !pending) setRemoving(null)
           }}
-          title={
-            props.admin ? t('Delete MCP server') : t('Reset MCP connection')
-          }
-          desc={
-            props.admin
-              ? t('This server will become unavailable to all users.')
-              : t(
-                  'Reset removes your saved MCP credentials. You will need to authorize this server again.'
-                )
-          }
+          title={t('Delete MCP server')}
+          desc={t('This server will become unavailable to all users.')}
           destructive
           isLoading={pending}
           handleConfirm={() => {
             if (removing) {
               void perform({
                 method: 'DELETE',
-                path: `/api/mcp/${props.admin ? 'servers' : 'connections'}/${removing.id}`,
+                path: `/api/mcp/servers/${removing.id}`,
                 body: JSON.stringify({ revision: removing.revision }),
               })
             }

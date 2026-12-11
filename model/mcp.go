@@ -163,26 +163,6 @@ func DeleteMCPServer(id, revision string) error {
 	})
 }
 
-// A new attempt invalidates callbacks and legacy MCP sessions from earlier grants.
-func BeginMCPConnection(userID int, server *MCPServer) (*MCPUserConnection, error) {
-	row := MCPUserConnection{ID: uuid.NewString(), UserID: userID, ServerID: server.ID,
-		ServerRevision: server.Revision, Revision: uuid.NewString()}
-	err := DB.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "user_id"}, {Name: "server_id"}},
-		DoUpdates: clause.Assignments(map[string]any{"server_revision": row.ServerRevision, "revision": row.Revision,
-			"enabled": false, "grant_cipher": "", "refresh_claim": "", "refresh_until": 0, "updated_at": time.Now()})}).Create(&row).Error
-	if err != nil {
-		return nil, err
-	}
-	current, err := GetMCPConnection(userID, server.ID)
-	if err != nil {
-		return nil, err
-	}
-	if current.Revision != row.Revision {
-		return nil, ErrMCPConflict
-	}
-	return current, nil
-}
-
 // Guard both the grant generation and the server configuration in the same write.
 // No database lock is held while contacting an OAuth server.
 func UpdateMCPConnection(row *MCPUserConnection, updates map[string]any) error {

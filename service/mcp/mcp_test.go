@@ -270,6 +270,14 @@ func addServer(t *testing.T, target, mode string) *model.MCPServer {
 	return server
 }
 
+func addConnection(t *testing.T, userID int, server *model.MCPServer) *model.MCPUserConnection {
+	t.Helper()
+	row := &model.MCPUserConnection{ID: uuid.NewString(), UserID: userID, ServerID: server.ID,
+		ServerRevision: server.Revision, Revision: uuid.NewString()}
+	require.NoError(t, model.DB.Create(row).Error)
+	return row
+}
+
 func start(t *testing.T, server *model.MCPServer, proof *model.AuthFlowAuthorization, up *upstream) *mcp.ConnectResult {
 	t.Helper()
 	flow, err := mcp.StartConnection(context.Background(), server.ID, proof.AuthSessionIdentity)
@@ -729,8 +737,7 @@ func TestMCPSchemaIdempotenceAndUniqueConnections(t *testing.T) {
 	require.NoError(t, model.DB.Raw(versionQuery).Scan(&version).Error)
 	t.Logf("Database %s: %s", common.MainDatabaseType(), version)
 	server := addServer(t, "https://example.com/mcp", "none")
-	row, err := model.BeginMCPConnection(user.Id, server)
-	require.NoError(t, err)
+	row := addConnection(t, user.Id, server)
 	require.NoError(t, model.UpdateMCPConnection(row, map[string]any{"enabled": true}))
 	for range 2 {
 		require.NoError(t, model.DB.AutoMigrate(&model.MCPServer{}, &model.MCPUserConnection{}))
@@ -1356,8 +1363,7 @@ func TestMCPRejectedClientRegistrationRecovery(t *testing.T) {
 				flow := start(t, server, identity, up)
 				before, err := model.GetMCPServer(server.ID)
 				require.NoError(t, err)
-				other, err := model.BeginMCPConnection(user.Id+100, server)
-				require.NoError(t, err)
+				other := addConnection(t, user.Id+100, server)
 				require.NoError(t, model.UpdateMCPConnection(other, map[string]any{"enabled": true, "grant_cipher": "opaque old grant"}))
 				if phase == "code exchange" {
 					up.ExchangeFailure, up.ExchangeError = status, "invalid_client"
@@ -1705,8 +1711,7 @@ func TestMCPPersonalServersArePrivateIncludingGatewayAndDetails(t *testing.T) {
 	_, err = model.AddMCPConnection(bob.Id, server.ID)
 	require.Error(t, err)
 	// Even a forged/stale membership must not grant access to another user's server.
-	forged, err := model.BeginMCPConnection(bob.Id, server)
-	require.NoError(t, err)
+	forged := addConnection(t, bob.Id, server)
 	require.NoError(t, model.UpdateMCPConnection(forged, map[string]any{"enabled": true}))
 	engine, key := gateway(t, bob.Id)
 	assert.Equal(t, http.StatusNotFound, invoke(engine, server.ID, key, "tools/list", "").Code)
@@ -2003,8 +2008,7 @@ func TestMCPCheckDoesNotProbeAfterSessionRevokedDuringRefresh(t *testing.T) {
 func TestMCPOwnershipMigrationPreservesExistingCatalogAndMembership(t *testing.T) {
 	user, _ := fixture(t)
 	server := addServer(t, "https://example.com/mcp", "none")
-	row, err := model.BeginMCPConnection(user.Id, server)
-	require.NoError(t, err)
+	row := addConnection(t, user.Id, server)
 	require.NoError(t, model.UpdateMCPConnection(row, map[string]any{"enabled": true}))
 	// Recreate the previous MCP schema with real data before applying the migration.
 	require.NoError(t, model.DB.Migrator().DropIndex(&model.MCPServer{}, "idx_mcp_servers_owner_user_id"))
