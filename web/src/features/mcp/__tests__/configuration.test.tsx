@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, test, vi } from 'vitest'
 
@@ -581,5 +581,43 @@ test.each([
       />
     )
     expect(screen.getByText(expected, { exact: true })).toBeVisible()
+  }
+)
+
+
+test.each(['success', 'failure'] as const)(
+  'a background details refresh ending in %s preserves the draft and original revision',
+  async (outcome) => {
+    const user = userEvent.setup()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const server = {
+      id: 'personal', name: 'Original', url: 'https://example.com/mcp', timeout: 60,
+      revision: 'original', has_headers: false, has_client: false, enabled: true,
+      status: 'connected', type: 'streamable-http', gateway_url: '/mcp/personal',
+    }
+    const get = vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data: server } })
+    const onSave = vi.fn().mockResolvedValue(undefined)
+    const view = render(<QueryClientProvider client={client}>
+      <EditServerDialog id='personal' hidden={false} pending={false} onClose={vi.fn()} onSave={onSave} />
+    </QueryClientProvider>)
+    const name = await screen.findByRole('textbox', { name: 'Server name' })
+    await user.clear(name)
+    await user.type(name, 'My draft')
+    const response = Promise.withResolvers<Awaited<ReturnType<typeof api.get>>>()
+    get.mockReturnValueOnce(response.promise)
+    let refresh: Promise<void>
+    act(() => { refresh = client.invalidateQueries({ queryKey: ['mcp', 'details'] }) })
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2))
+    expect(screen.getByRole('textbox', { name: 'Server name' })).toHaveValue('My draft')
+    await act(async () => {
+      if (outcome === 'success') response.resolve({ data: { success: true, data: { ...server, name: 'Concurrent edit', revision: 'newer' } } } as Awaited<ReturnType<typeof api.get>>)
+      else response.reject(new Error('Temporary network failure'))
+      await refresh!
+    })
+    expect(screen.getByRole('textbox', { name: 'Server name' })).toHaveValue('My draft')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ name: 'My draft', revision: 'original' })))
+    view.unmount()
+    client.clear()
   }
 )
