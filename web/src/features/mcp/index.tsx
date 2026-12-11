@@ -316,7 +316,7 @@ function AdministrationMCPPage(props: { admin: boolean }) {
                 </Card>
               ))}
             </div>
-            {query.data && query.data.total > 50 && (
+            {query.data && (query.data.total > 50 || page > 1) && (
               <div className='flex justify-end gap-2'>
                 <Button
                   variant='outline'

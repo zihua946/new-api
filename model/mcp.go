@@ -201,6 +201,31 @@ func UpdateMCPConnection(row *MCPUserConnection, updates map[string]any) error {
 	return nil
 }
 
+// FinishMCPRefresh saves credentials for the claimed grant even if access was
+// paused/resumed while the issuer rotated its refresh token. Disconnect/reset
+// clears the claim; configuration changes invalidate the server revision.
+// This write must never enable access or restore a previous connection revision.
+func FinishMCPRefresh(row *MCPUserConnection, grantCipher string, rejected bool) error {
+	if row.RefreshClaim == "" {
+		return ErrMCPConflict
+	}
+	updates := map[string]any{"grant_cipher": grantCipher, "refresh_claim": "", "refresh_until": 0}
+	if rejected {
+		updates["grant_cipher"], updates["enabled"] = "", false
+	}
+	server := DB.Model(&MCPServer{}).Select("1").Where("id = ? AND revision = ? AND enabled = ?", row.ServerID, row.ServerRevision, true)
+	result := DB.Model(&MCPUserConnection{}).
+		Where("id = ? AND server_revision = ? AND refresh_claim = ? AND grant_cipher = ?", row.ID, row.ServerRevision, row.RefreshClaim, row.GrantCipher).
+		Where("EXISTS (?)", server).Updates(updates)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrMCPConflict
+	}
+	return nil
+}
+
 func DisconnectMCPConnection(userID int, serverID string) error {
 	return DB.Model(&MCPUserConnection{}).Where("user_id = ? AND server_id = ?", userID, serverID).
 		Updates(map[string]any{"enabled": false, "grant_cipher": "", "revision": uuid.NewString(), "refresh_claim": "", "refresh_until": 0, "auth_status": "", "checked_at": 0, "check_error": ""}).Error
@@ -209,5 +234,5 @@ func DisconnectMCPConnection(userID int, serverID string) error {
 // Pausing preserves credentials but invalidates pending callbacks and MCP sessions.
 func PauseMCPConnection(userID int, serverID string) error {
 	return DB.Model(&MCPUserConnection{}).Where("user_id = ? AND server_id = ?", userID, serverID).
-		Updates(map[string]any{"enabled": false, "revision": uuid.NewString(), "refresh_claim": "", "refresh_until": 0}).Error
+		Updates(map[string]any{"enabled": false, "revision": uuid.NewString()}).Error
 }

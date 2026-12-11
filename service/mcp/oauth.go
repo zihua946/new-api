@@ -82,7 +82,7 @@ func StartConnection(ctx context.Context, serverID string, identity model.AuthSe
 			if err = service.ValidateStepUpIdentity(identity); err != nil {
 				return nil, err
 			}
-			err = model.UpdateMCPConnection(membership, map[string]any{"enabled": true, "revision": uuid.NewString(), "refresh_claim": "", "refresh_until": 0})
+			err = model.UpdateMCPConnection(membership, map[string]any{"enabled": true, "revision": uuid.NewString()})
 			return &ConnectResult{}, err
 		}
 	}
@@ -302,16 +302,12 @@ func connectionToken(ctx context.Context, row *model.MCPUserConnection) (string,
 			if invalidated {
 				return nil, fail(403, "Authorize this MCP server again.")
 			}
-			updates := map[string]any{"refresh_claim": "", "refresh_until": 0}
-			var rejected *Failure
-			if errors.As(err, &rejected) && (rejected.Status == 400 || rejected.Status == 401) {
-				updates["grant_cipher"] = ""
-				updates["enabled"] = false
-			}
-			if saveErr := model.UpdateMCPConnection(current, updates); saveErr != nil {
+			var failure *Failure
+			rejected := errors.As(err, &failure) && (failure.Status == 400 || failure.Status == 401)
+			if saveErr := model.FinishMCPRefresh(current, current.GrantCipher, rejected); saveErr != nil {
 				return nil, saveErr
 			}
-			if updates["enabled"] == false {
+			if rejected {
 				return nil, fail(403, "Authorize this MCP server again.")
 			}
 			return nil, fail(503, "MCP upstream request failed.")
@@ -320,7 +316,7 @@ func connectionToken(ctx context.Context, row *model.MCPUserConnection) (string,
 		if err != nil {
 			return nil, err
 		}
-		if err = model.UpdateMCPConnection(current, map[string]any{"grant_cipher": encrypted, "refresh_claim": "", "refresh_until": 0}); err != nil {
+		if err = model.FinishMCPRefresh(current, encrypted, false); err != nil {
 			return nil, err
 		}
 		return grant.AccessToken, nil

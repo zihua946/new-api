@@ -573,27 +573,46 @@ func TestMCPOAuthRejectsExpiredRevokedAndMixedUpFlows(t *testing.T) {
 	}
 }
 
-func TestMCPRefreshDoesNotRestoreDisconnectedGrant(t *testing.T) {
-	user, proof := fixture(t)
-	up := mockUpstream(t)
-	up.Expires.Store(1)
-	up.refreshStarted, up.refreshContinue = make(chan struct{}), make(chan struct{})
-	server := addServer(t, up.URL+"/mcp", "oauth")
-	flow := start(t, server, proof, up)
-	complete(t, server, flow, up)
-	engine, key := gateway(t, user.Id)
-	done := make(chan *httptest.ResponseRecorder, 1)
-	go func() { done <- invoke(engine, server.ID, key, "tools/list", "") }()
-	<-up.refreshStarted
-	require.NoError(t, model.DisconnectMCPConnection(user.Id, server.ID))
-	close(up.refreshContinue)
-	response := <-done
-	assert.NotEqual(t, 200, response.Code)
-	row, err := model.GetMCPConnection(user.Id, server.ID)
-	require.NoError(t, err)
-	assert.False(t, row.Enabled)
-	assert.Empty(t, row.GrantCipher)
-	assert.EqualValues(t, 0, up.Calls.Load())
+func TestMCPRefreshDoesNotRestoreInvalidatedGrant(t *testing.T) {
+	for _, change := range []string{"disconnect", "remove", "configuration"} {
+		t.Run(change, func(t *testing.T) {
+			user, proof := fixture(t)
+			up := mockUpstream(t)
+			up.Expires.Store(1)
+			up.refreshStarted, up.refreshContinue = make(chan struct{}), make(chan struct{})
+			server := addServer(t, up.Resource, "oauth")
+			complete(t, server, start(t, server, proof, up), up)
+			engine, key := gateway(t, user.Id)
+			done := make(chan *httptest.ResponseRecorder, 1)
+			go func() { done <- invoke(engine, server.ID, key, "tools/list", "") }()
+			<-up.refreshStarted
+			var err error
+			switch change {
+			case "disconnect":
+				err = model.DisconnectMCPConnection(user.Id, server.ID)
+			case "remove":
+				err = model.RemoveMCPConnection(user.Id, server.ID)
+			case "configuration":
+				err = model.DB.Model(&model.MCPServer{}).Where("id = ?", server.ID).Update("revision", uuid.NewString()).Error
+			}
+			close(up.refreshContinue)
+			response := <-done
+			require.NoError(t, err)
+			assert.NotEqual(t, http.StatusOK, response.Code)
+			assert.Equal(t, http.StatusForbidden, invoke(engine, server.ID, key, "tools/list", "").Code)
+			assert.Zero(t, up.Calls.Load())
+			row, err := model.GetMCPConnection(user.Id, server.ID)
+			if change == "remove" {
+				require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+				return
+			}
+			require.NoError(t, err)
+			if change == "disconnect" {
+				assert.False(t, row.Enabled)
+				assert.Empty(t, row.GrantCipher)
+			}
+		})
+	}
 }
 
 func TestMCPRefreshRotationSurvivesPause(t *testing.T) {
@@ -612,13 +631,18 @@ func TestMCPRefreshRotationSurvivesPause(t *testing.T) {
 			<-up.refreshStarted
 			pauseErr := model.PauseMCPConnection(user.Id, server.ID)
 			var resumeErr error
+			var concurrent *httptest.ResponseRecorder
 			if resumeEarly {
 				_, resumeErr = mcp.StartConnection(context.Background(), server.ID, proof.AuthSessionIdentity)
+				concurrent = invoke(engine, server.ID, key, "tools/list", "")
 			}
 			close(up.refreshContinue)
 			response := <-done
 			require.NoError(t, pauseErr)
 			require.NoError(t, resumeErr)
+			if resumeEarly {
+				assert.Equal(t, http.StatusServiceUnavailable, concurrent.Code, "resuming must preserve the existing refresh claim")
+			}
 			assert.NotEqual(t, http.StatusOK, response.Code, "pausing invalidates the in-flight gateway request")
 			assert.Zero(t, up.Calls.Load(), "a completed refresh must not restore access for an older connection revision")
 			if !resumeEarly {
