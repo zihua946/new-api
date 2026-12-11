@@ -40,6 +40,11 @@ func CheckConnection(ctx context.Context, serverID string, identity model.AuthSe
 	if err != nil || row.ServerRevision != server.Revision {
 		return fail(409, "Authorize this MCP server again.")
 	}
+	// Pausing preserves the grant. Reject before refresh or failure cleanup can
+	// mistake this local access restriction for an upstream credential rejection.
+	if !row.Enabled {
+		return fail(http.StatusConflict, "MCP connection check failed.")
+	}
 	defer func() {
 		if identityErr := service.ValidateStepUpIdentity(identity); identityErr != nil {
 			err = identityErr

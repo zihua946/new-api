@@ -1917,6 +1917,48 @@ func TestMCPReconnectDoesNotUndoPauseAfterConfigurationChanged(t *testing.T) {
 	assert.False(t, row.Enabled)
 }
 
+func TestMCPCheckPausedConnectionPreservesGrant(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		expires   int64
+		refreshes int32
+	}{
+		{"valid access token", 3600, 0},
+		{"access token needs refresh", 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			user, identity := fixture(t)
+			up := mockUpstream(t)
+			up.Expires.Store(tc.expires)
+			server := addServer(t, up.Resource, "oauth")
+			complete(t, server, start(t, server, identity, up), up)
+			require.NoError(t, model.PauseMCPConnection(user.Id, server.ID))
+			paused, err := model.GetMCPConnection(user.Id, server.ID)
+			require.NoError(t, err)
+
+			err = mcp.CheckConnection(context.Background(), server.ID, identity.AuthSessionIdentity)
+			var failure *mcp.Failure
+			require.ErrorAs(t, err, &failure)
+			assert.Equal(t, http.StatusConflict, failure.Status)
+			after, err := model.GetMCPConnection(user.Id, server.ID)
+			require.NoError(t, err)
+			assert.Equal(t, paused, after, "a paused check must not change saved authorization or check state")
+			assert.Zero(t, up.Refreshes.Load())
+			assert.Zero(t, up.Calls.Load())
+
+			resumed, err := mcp.StartConnection(context.Background(), server.ID, identity.AuthSessionIdentity)
+			require.NoError(t, err)
+			assert.Empty(t, resumed.URL, "resuming must reuse the saved grant without new consent")
+			up.Expires.Store(3600)
+			engine, key := gateway(t, user.Id)
+			response := invoke(engine, server.ID, key, "tools/list", "")
+			assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			assert.Equal(t, tc.refreshes, up.Refreshes.Load())
+			assert.EqualValues(t, 1, up.Exchanges.Load())
+		})
+	}
+}
+
 func TestMCPCheckClearsRejectedGrantAndRequiresAuthorization(t *testing.T) {
 	user, proof := fixture(t)
 	up := mockUpstream(t)
