@@ -430,22 +430,30 @@ test('canceling verification preserves personal edits without refreshing or writ
     url: 'https://example.com/mcp',
     revision: 'original',
   }
-  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => ({
-    data: {
-      success: true,
-      data:
-        url === '/api/verify/methods'
-          ? {
-              scope: 'mcp.connect',
-              methods: [{ method: 'password', available: true }],
-              oauth_providers: [],
-              password_encryption_enabled: false,
-            }
-          : url === '/api/mcp/personal/private'
-            ? personal
-            : { items: [personal], total: 1, mine_total: 1 },
-    },
-  }))
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/verify/methods') {
+      return {
+        data: {
+          success: true,
+          data: {
+            scope: 'mcp.connect',
+            methods: [{ method: 'password', available: true }],
+            oauth_providers: [],
+            password_encryption_enabled: false,
+          },
+        },
+      }
+    }
+    if (url === '/api/mcp/personal/private') {
+      return { data: { success: true, data: personal } }
+    }
+    return {
+      data: {
+        success: true,
+        data: { items: [personal], total: 1, mine_total: 1 },
+      },
+    }
+  })
   const request = vi.spyOn(api, 'request').mockResolvedValue({
     data: { success: true, data: { id: 'private' } },
   })

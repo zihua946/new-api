@@ -631,7 +631,7 @@ test.each(['success', 'failure'] as const)(
       }
     )
     get.mockReturnValueOnce(response)
-    let refresh: Promise<void>
+    let refresh = Promise.resolve()
     act(() => {
       refresh = client.invalidateQueries({ queryKey: ['mcp', 'details'] })
     })
@@ -640,15 +640,17 @@ test.each(['success', 'failure'] as const)(
       'My draft'
     )
     await act(async () => {
-      if (outcome === 'success')
+      if (outcome === 'success') {
         resolve({
           data: {
             success: true,
             data: { ...server, name: 'Concurrent edit', revision: 'newer' },
           },
         } as Awaited<ReturnType<typeof api.get>>)
-      else reject(new Error('Temporary network failure'))
-      await refresh!
+      } else {
+        reject(new Error('Temporary network failure'))
+      }
+      await refresh
     })
     expect(screen.getByRole('textbox', { name: 'Server name' })).toHaveValue(
       'My draft'
