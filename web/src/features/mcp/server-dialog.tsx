@@ -66,11 +66,25 @@ interface ServerDialogProps {
   onSave: (value: object) => Promise<void>
 }
 
-export function EditServerDialog(
-  props: Omit<ServerDialogProps, 'server'> & { id: string }
+type EditServerDialogProps = Omit<ServerDialogProps, 'server'> & { id: string }
+
+export function EditServerDialog(props: EditServerDialogProps) {
+  const userID = useAuthStore((state) => state.auth.user?.id)
+  return (
+    <ServerConfigurationEditor
+      key={`${userID}:${props.admin === true}:${props.id}`}
+      {...props}
+      userID={userID}
+    />
+  )
+}
+
+function ServerConfigurationEditor(
+  props: EditServerDialogProps & { userID: number | undefined }
 ) {
   const { t } = useTranslation()
-  const userID = useAuthStore((state) => state.auth.user?.id)
+  const { userID } = props
+  const [server, setServer] = useState<MCPServer>()
   const queryClient = useQueryClient()
   useEffect(() => {
     return () => {
@@ -87,7 +101,14 @@ export function EditServerDialog(
     gcTime: 0,
     refetchOnWindowFocus: false,
   })
-  if (query.isPending || query.isFetching || query.isError) {
+  useEffect(() => {
+    // Keep the draft tied to its original revision, including after refetches.
+    // Cached details must not initialize a new editing session.
+    if (query.isSuccess && !query.isFetching && query.isFetchedAfterMount) {
+      setServer((current) => current ?? query.data)
+    }
+  }, [query.data, query.isSuccess, query.isFetching, query.isFetchedAfterMount])
+  if (!server) {
     return (
       <Dialog
         open={!props.hidden}
@@ -104,7 +125,7 @@ export function EditServerDialog(
       </Dialog>
     )
   }
-  return <ServerDialog {...props} server={query.data} />
+  return <ServerDialog {...props} server={server} />
 }
 
 export function ServerDialog(props: ServerDialogProps) {

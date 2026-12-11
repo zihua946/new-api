@@ -120,42 +120,52 @@ export function MarketplacePage() {
         if (!verified) return
         proof = verified.proof_token
       }
-      let result = await mutateServer(input.method, input.path, body, proof)
-      setEditing(null)
-      setImporting(false)
-      setConfirming(null)
-      if (input.enterMine) {
-        setPage(1)
-        await navigate({ to: '/mcp-marketplace', search: { tab: 'mine' } })
-      }
-      // Persisted membership is visible even if discovery or authorization fails next.
-      await queryClient.invalidateQueries({ queryKey: ['mcp'] })
-      let connectID = input.connectID
-      if (input.connectSaved) {
-        connectID =
-          result.id ?? (result.ids?.length === 1 ? result.ids[0] : undefined)
-      }
-      if (connectID) {
-        result = await mutateServer(
-          'POST',
-          `/api/mcp/connections/${connectID}`,
-          '{}'
-        )
-      }
-      if (result.authorization_url) {
-        window.location.assign(result.authorization_url)
-        return
-      }
-      const checkID = connectID ?? input.checkID
-      if (checkID) {
-        await mutateServer(
-          'POST',
-          `/api/mcp/connections/${checkID}/check`,
-          '{}'
-        )
+      try {
+        let result = await mutateServer(input.method, input.path, body, proof)
+        setEditing(null)
+        setImporting(false)
+        setConfirming(null)
+        if (input.enterMine) {
+          setPage(1)
+          await navigate({ to: '/mcp-marketplace', search: { tab: 'mine' } })
+        }
+        let connectID = input.connectID
+        if (input.connectSaved) {
+          connectID =
+            result.id ?? (result.ids?.length === 1 ? result.ids[0] : undefined)
+        }
+        // Show saved membership before starting the next network operation.
+        if (connectID || input.checkID) {
+          await queryClient.invalidateQueries({
+            queryKey: ['mcp', 'catalog', userID],
+          })
+        }
+        if (connectID) {
+          result = await mutateServer(
+            'POST',
+            `/api/mcp/connections/${connectID}`,
+            '{}'
+          )
+        }
+        if (result.authorization_url) {
+          window.location.assign(result.authorization_url)
+          return
+        }
+        const checkID = connectID ?? input.checkID
+        if (checkID) {
+          await mutateServer(
+            'POST',
+            `/api/mcp/connections/${checkID}/check`,
+            '{}'
+          )
+        }
+      } finally {
+        // Failed connection/check requests can still change persisted status.
+        await queryClient.invalidateQueries({
+          queryKey: ['mcp', 'catalog', userID],
+        })
       }
     },
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ['mcp'] }),
   })
   const perform = async (input: MutationInput) => {
     try {

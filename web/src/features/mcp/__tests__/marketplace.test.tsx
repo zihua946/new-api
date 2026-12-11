@@ -419,7 +419,6 @@ test.each(['personal', 'marketplace'] as const)(
   }
 )
 
-
 test('canceling verification preserves personal edits without refreshing or writing MCP data, and retry still requires proof', async () => {
   const user = userEvent.setup()
   const personal = {
@@ -434,41 +433,84 @@ test('canceling verification preserves personal edits without refreshing or writ
   const get = vi.spyOn(api, 'get').mockImplementation(async (url) => ({
     data: {
       success: true,
-      data: url === '/api/verify/methods'
-        ? { scope: 'mcp.connect', methods: [{ method: 'password', available: true }], oauth_providers: [], password_encryption_enabled: false }
-        : url === '/api/mcp/personal/private'
-          ? personal
-          : { items: [personal], total: 1, mine_total: 1 },
+      data:
+        url === '/api/verify/methods'
+          ? {
+              scope: 'mcp.connect',
+              methods: [{ method: 'password', available: true }],
+              oauth_providers: [],
+              password_encryption_enabled: false,
+            }
+          : url === '/api/mcp/personal/private'
+            ? personal
+            : { items: [personal], total: 1, mine_total: 1 },
     },
   }))
   const request = vi.spyOn(api, 'request').mockResolvedValue({
     data: { success: true, data: { id: 'private' } },
   })
   vi.spyOn(api, 'post').mockResolvedValue({
-    data: { success: true, data: { proof_token: 'edit-proof', scope: 'mcp.connect', expires_at: Math.floor(Date.now() / 1000) + 60 } },
+    data: {
+      success: true,
+      data: {
+        proof_token: 'edit-proof',
+        scope: 'mcp.connect',
+        expires_at: Math.floor(Date.now() / 1000) + 60,
+      },
+    },
   })
   await renderMarketplace('mine')
-  await user.click(await screen.findByRole('button', { name: 'Edit Custom tools' }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Edit Custom tools' })
+  )
   const name = await screen.findByRole('textbox', { name: 'Server name' })
   await user.clear(name)
   await user.type(name, 'Unsaved tools')
-  const reads = get.mock.calls.filter(([url]) => String(url).startsWith('/api/mcp/')).length
+  const reads = get.mock.calls.filter(([url]) =>
+    String(url).startsWith('/api/mcp/')
+  ).length
   await user.click(screen.getByRole('button', { name: 'Save' }))
-  let verification = within(await screen.findByRole('dialog', { name: 'Security verification' }))
+  let verification = within(
+    await screen.findByRole('dialog', { name: 'Security verification' })
+  )
   await verification.findByLabelText('Password', { selector: 'input' })
   await user.click(verification.getByRole('button', { name: 'Cancel' }))
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled())
-  expect(screen.getByRole('textbox', { name: 'Server name' })).toHaveValue('Unsaved tools')
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled()
+  )
+  expect(screen.getByRole('textbox', { name: 'Server name' })).toHaveValue(
+    'Unsaved tools'
+  )
   expect(request).not.toHaveBeenCalled()
-  expect(get.mock.calls.filter(([url]) => String(url).startsWith('/api/mcp/'))).toHaveLength(reads)
+  expect(
+    get.mock.calls.filter(([url]) => String(url).startsWith('/api/mcp/'))
+  ).toHaveLength(reads)
 
   await user.click(screen.getByRole('button', { name: 'Save' }))
-  verification = within(await screen.findByRole('dialog', { name: 'Security verification' }))
-  await user.type(await verification.findByLabelText('Password', { selector: 'input' }), 'test-password')
+  verification = within(
+    await screen.findByRole('dialog', { name: 'Security verification' })
+  )
+  await user.type(
+    await verification.findByLabelText('Password', { selector: 'input' }),
+    'test-password'
+  )
   await user.click(verification.getByRole('button', { name: 'Verify' }))
-  await waitFor(() => expect(request).toHaveBeenCalledWith(expect.objectContaining({
-    method: 'PUT', url: '/api/mcp/personal/private', headers: expect.objectContaining({ 'X-Security-Proof': 'edit-proof' }),
-  })))
-  expect(JSON.parse(request.mock.calls[0][0].data as string)).toMatchObject({ name: 'Unsaved tools', revision: 'original' })
-  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Edit MCP server' })).not.toBeInTheDocument())
+  await waitFor(() =>
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: 'PUT',
+        url: '/api/mcp/personal/private',
+        headers: expect.objectContaining({ 'X-Security-Proof': 'edit-proof' }),
+      })
+    )
+  )
+  expect(JSON.parse(request.mock.calls[0][0].data as string)).toMatchObject({
+    name: 'Unsaved tools',
+    revision: 'original',
+  })
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'Edit MCP server' })
+    ).not.toBeInTheDocument()
+  )
 })
