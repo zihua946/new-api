@@ -50,9 +50,12 @@ afterEach(() => {
   useAuthStore.getState().auth.reset()
 })
 
-async function renderManagement(items: (typeof server)[]) {
+async function renderManagement(
+  items: (typeof server)[],
+  total = items.length
+) {
   vi.spyOn(api, 'get').mockResolvedValue({
-    data: { success: true, data: { items, total: items.length } },
+    data: { success: true, data: { items, total } },
   })
   useAuthStore.getState().auth.setUser({
     id: 1,
@@ -180,4 +183,36 @@ test('the single add entry imports JSON and closes after a successful submission
   await waitFor(() =>
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   )
+})
+
+test('deleting the last server on page two keeps navigation back to the remaining servers', async () => {
+  const user = userEvent.setup()
+  let removed = false
+  await renderManagement([server], 51)
+  vi.mocked(api.get).mockImplementation(async (_url, config) => {
+    let items = [server]
+    if (config?.params.page === 2) {
+      items = removed ? [] : [{ ...server, id: 'last', name: 'Last server' }]
+    }
+    return {
+      data: { success: true, data: { items, total: removed ? 50 : 51 } },
+    }
+  })
+  vi.spyOn(api, 'request').mockImplementation(async () => {
+    removed = true
+    return { data: { success: true, data: {} } }
+  })
+  await user.click(await screen.findByRole('button', { name: 'Next' }))
+  await screen.findByText('Last server')
+  await user.click(screen.getByRole('button', { name: 'Delete' }))
+  const dialog = within(
+    await screen.findByRole('alertdialog', { name: 'Delete MCP server' })
+  )
+  await user.click(dialog.getByRole('button', { name: 'Continue' }))
+  await screen.findByText('No MCP servers found')
+  const previous = screen.getByRole('button', { name: 'Previous' })
+  expect(previous).toBeEnabled()
+  expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled()
+  await user.click(previous)
+  expect(await screen.findByText('Tools')).toBeInTheDocument()
 })

@@ -81,6 +81,44 @@ const market = {
   gateway_url: 'https://gateway.example/mcp/market',
 }
 
+test('removing the last subscription on page two keeps navigation back to the remaining servers', async () => {
+  const user = userEvent.setup()
+  let removed = false
+  vi.spyOn(api, 'get').mockImplementation(async (_url, config) => {
+    let items = [{ ...market, has_connection: true }]
+    if (config?.params.page === 2) {
+      items = removed
+        ? []
+        : [{ ...market, id: 'last', name: 'Last server', has_connection: true }]
+    }
+    const total = removed ? 50 : 51
+    return {
+      data: { success: true, data: { items, total, mine_total: total } },
+    }
+  })
+  vi.spyOn(api, 'request').mockImplementation(async () => {
+    removed = true
+    return { data: { success: true, data: {} } }
+  })
+  await renderMarketplace('mine')
+  await user.click(await screen.findByRole('button', { name: 'Next' }))
+  await user.click(
+    await screen.findByRole('button', { name: 'Remove Last server' })
+  )
+  const dialog = within(
+    await screen.findByRole('alertdialog', { name: 'Remove MCP server' })
+  )
+  await user.click(dialog.getByRole('button', { name: 'Continue' }))
+  await screen.findByText('No MCP servers added yet')
+  const previous = screen.getByRole('button', { name: 'Previous' })
+  expect(previous).toBeEnabled()
+  expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled()
+  await user.click(previous)
+  expect(
+    await screen.findByRole('article', { name: 'Market tools' })
+  ).toBeInTheDocument()
+})
+
 test.each(['ab12cd34', '23456723', '01234567'])(
   'a successful OAuth callback preserves server ID %s and checks the connection',
   async (serverID) => {

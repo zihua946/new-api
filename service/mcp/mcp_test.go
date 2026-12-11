@@ -96,6 +96,7 @@ type upstream struct {
 	Registration          atomic.Int32
 	Exchanges             atomic.Int32
 	Refreshes             atomic.Int32
+	RotateRefresh         bool
 	Calls                 atomic.Int32
 	Expires               atomic.Int64
 	TokenFailure          atomic.Int32
@@ -114,6 +115,7 @@ type upstream struct {
 	mu                    sync.Mutex
 	challenge             string
 	callback              string
+	refreshToken          string
 	refreshStarted        chan struct{}
 	refreshContinue       chan struct{}
 	probeStarted          chan struct{}
@@ -194,6 +196,7 @@ func mockUpstream(t *testing.T) *upstream {
 			assert.Equal(t, "client-secret", r.Form.Get("client_secret"))
 			assert.Equal(t, up.URL+"/mcp", r.Form.Get("resource"))
 			access := "upstream-access"
+			refreshToken := "upstream-refresh"
 			if r.Form.Get("grant_type") == "authorization_code" {
 				up.Exchanges.Add(1)
 				if up.ExchangeFailure != 0 {
@@ -207,20 +210,39 @@ func mockUpstream(t *testing.T) *upstream {
 				assert.Equal(t, challenge, oauth2.S256ChallengeFromVerifier(r.Form.Get("code_verifier")))
 				assert.Equal(t, callback, r.Form.Get("redirect_uri"))
 			} else {
-				up.Refreshes.Add(1)
+				refreshCount := up.Refreshes.Add(1)
 				if status := up.TokenFailure.Load(); status != 0 {
 					w.WriteHeader(int(status))
 					writeJSON(t, w, map[string]any{"error": up.TokenError})
 					return
 				}
-				assert.Equal(t, "upstream-refresh", r.Form.Get("refresh_token"))
-				if up.refreshStarted != nil {
+				if up.RotateRefresh {
+					up.mu.Lock()
+					expected := up.refreshToken
+					if expected == "" {
+						expected = "upstream-refresh"
+					}
+					valid := r.Form.Get("refresh_token") == expected
+					if valid {
+						refreshToken = fmt.Sprintf("rotated-refresh-%d", refreshCount)
+						up.refreshToken = refreshToken
+					}
+					up.mu.Unlock()
+					if !valid {
+						w.WriteHeader(http.StatusBadRequest)
+						writeJSON(t, w, map[string]any{"error": "invalid_grant"})
+						return
+					}
+				} else {
+					assert.Equal(t, "upstream-refresh", r.Form.Get("refresh_token"))
+				}
+				if up.refreshStarted != nil && refreshCount == 1 {
 					close(up.refreshStarted)
 					<-up.refreshContinue
 				}
 				access = "upstream-refreshed"
 			}
-			writeJSON(t, w, map[string]any{"access_token": access, "refresh_token": "upstream-refresh", "token_type": "Bearer", "expires_in": up.Expires.Load()})
+			writeJSON(t, w, map[string]any{"access_token": access, "refresh_token": refreshToken, "token_type": "Bearer", "expires_in": up.Expires.Load()})
 		default:
 			w.WriteHeader(404)
 		}
@@ -572,6 +594,48 @@ func TestMCPRefreshDoesNotRestoreDisconnectedGrant(t *testing.T) {
 	assert.False(t, row.Enabled)
 	assert.Empty(t, row.GrantCipher)
 	assert.EqualValues(t, 0, up.Calls.Load())
+}
+
+func TestMCPRefreshRotationSurvivesPause(t *testing.T) {
+	for _, resumeEarly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("resume_before_refresh_completes=%t", resumeEarly), func(t *testing.T) {
+			user, proof := fixture(t)
+			up := mockUpstream(t)
+			up.RotateRefresh = true
+			up.Expires.Store(1)
+			up.refreshStarted, up.refreshContinue = make(chan struct{}), make(chan struct{})
+			server := addServer(t, up.Resource, "oauth")
+			complete(t, server, start(t, server, proof, up), up)
+			engine, key := gateway(t, user.Id)
+			done := make(chan *httptest.ResponseRecorder, 1)
+			go func() { done <- invoke(engine, server.ID, key, "tools/list", "") }()
+			<-up.refreshStarted
+			pauseErr := model.PauseMCPConnection(user.Id, server.ID)
+			var resumeErr error
+			if resumeEarly {
+				_, resumeErr = mcp.StartConnection(context.Background(), server.ID, proof.AuthSessionIdentity)
+			}
+			close(up.refreshContinue)
+			response := <-done
+			require.NoError(t, pauseErr)
+			require.NoError(t, resumeErr)
+			assert.NotEqual(t, http.StatusOK, response.Code, "pausing invalidates the in-flight gateway request")
+			assert.Zero(t, up.Calls.Load(), "a completed refresh must not restore access for an older connection revision")
+			if !resumeEarly {
+				assert.Equal(t, http.StatusForbidden, invoke(engine, server.ID, key, "tools/list", "").Code)
+			}
+			// The first refresh returned another short-lived access token. Resuming
+			// must use its rotated refresh token, never replay the consumed token.
+			up.Expires.Store(3600)
+			resumed, err := mcp.StartConnection(context.Background(), server.ID, proof.AuthSessionIdentity)
+			require.NoError(t, err)
+			assert.Empty(t, resumed.URL, "pause/resume must not require new consent")
+			response = invoke(engine, server.ID, key, "tools/list", "")
+			assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			assert.EqualValues(t, 2, up.Refreshes.Load())
+			assert.EqualValues(t, 1, up.Exchanges.Load())
+		})
+	}
 }
 
 func TestMCPRefreshRechecksAPIKeyAndUserBeforeForwarding(t *testing.T) {
