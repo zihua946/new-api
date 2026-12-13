@@ -44,6 +44,7 @@ func accessTokenScopeRule(scope string) accessTokenRouteRule {
 // DeclareAccessTokenPermissionRoute when they are registered.
 var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	// MCP management and user authorization require an interactive dashboard session.
+	"POST /api/mcp/integration/consent":   accessTokenSessionRule,
 	"GET /api/mcp/marketplace":            accessTokenSessionRule,
 	"GET /api/mcp/connections":            accessTokenSessionRule,
 	"POST /api/mcp/subscriptions/:id":     accessTokenSessionRule,

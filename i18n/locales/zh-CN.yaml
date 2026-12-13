@@ -150,6 +150,7 @@ channel.notify_scheduled_subject: "渠道“{{.Name}}” (#{{.Id}}) 插件通知
 "MCP session expired. Initialize a new session.": "MCP 会话已过期，请初始化新会话。"
 "MCP timeout must be between 1 and 600 seconds.": "MCP 超时时间须为 1 至 600 秒。"
 "MCP upstream redirects are not supported.": "不支持 MCP 上游重定向。"
+"MCP upstream access denied.": "MCP 上游拒绝访问。"
 "MCP upstream request failed.": "MCP 上游请求失败。"
 "MCP upstream request timed out.": "MCP 上游请求超时。"
 "OAuth credentials are isolated per user. Shared headers are used for every enabled user.": "OAuth 凭据按用户隔离。共享请求头供所有已启用此服务的用户使用。"

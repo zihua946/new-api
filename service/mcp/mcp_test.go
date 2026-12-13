@@ -2597,3 +2597,259 @@ func TestMCPAuthorizationChallengeIsClearedOrBoundToConfiguration(t *testing.T) 
 		})
 	}
 }
+
+// Exercises the real integration routes with a separate browser login and
+// backend key, without relying on a live identity provider.
+type partnerFixture struct {
+	t                    *testing.T
+	engine               *gin.Engine
+	user                 *model.User
+	key, access, session string
+}
+
+const partnerSecret = "integration-test-only-client-secret"
+const partnerBase = "/api/integrations/mcp"
+const consentPath = "/api/mcp/integration/consent"
+
+func partner(t *testing.T) *partnerFixture {
+	t.Helper()
+	user, auth := fixture(t)
+	model.LOG_DB = model.DB
+	previous := common.SessionSecret
+	common.SessionSecret = "mcp-integration-test-session"
+	t.Cleanup(func() { common.SessionSecret = previous })
+	session, _, err := service.IssueAccessToken(auth.AuthSessionIdentity)
+	require.NoError(t, err)
+	t.Setenv("MCP_INTEGRATION_APPS", fmt.Sprintf(`{"app":{"secret_sha256":"%x","return_url":"https://partner.example/done","scopes":["read","personal","authorize","disconnect"]},"viewer":{"secret_sha256":"%x","return_url":"https://viewer.example/done","scopes":["read"]}}`, sha256.Sum256([]byte(partnerSecret)), sha256.Sum256([]byte("viewer-"+partnerSecret))))
+	_, key := gateway(t, user.Id)
+	engine := gin.New()
+	router.SetMCPRouter(engine)
+	p := &partnerFixture{t: t, user: user, session: session, key: key, engine: engine}
+	p.access = p.exchange("app", partnerSecret, 200)
+	return p
+}
+
+func (p *partnerFixture) exchange(id, secret string, status int) string {
+	p.t.Helper()
+	req := httptest.NewRequest("POST", partnerBase+"/token", strings.NewReader(fmt.Sprintf(`{"api_key":%q}`, p.key)))
+	req.SetBasicAuth(id, secret)
+	w := httptest.NewRecorder()
+	p.engine.ServeHTTP(w, req)
+	require.Equal(p.t, status, w.Code)
+	var response struct {
+		Data struct {
+			Token string `json:"access_token"`
+		}
+	}
+	require.NoError(p.t, common.Unmarshal(w.Body.Bytes(), &response))
+	if status == 200 {
+		require.NotEmpty(p.t, response.Data.Token)
+	} else {
+		require.Empty(p.t, response.Data.Token)
+	}
+	return response.Data.Token
+}
+
+func (p *partnerFixture) request(method, path, bearer, body string, status int) *httptest.ResponseRecorder {
+	p.t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	req.Header.Set("Content-Type", "application/json")
+	if path == consentPath {
+		req.Header.Set("Origin", "https://gateway.example")
+		req.Header.Set("X-MCP-Request", "1")
+	}
+	w := httptest.NewRecorder()
+	p.engine.ServeHTTP(w, req)
+	require.Equal(p.t, status, w.Code, "%s %s", method, path)
+	return w
+}
+
+func (p *partnerFixture) ticket(id string) string {
+	p.t.Helper()
+	w := p.request("POST", partnerBase+"/connections/"+id+"/authorize", p.access, `{"return_url":"https://partner.example/done","state":"app-state&check"}`, 200)
+	var response struct {
+		Data struct {
+			URL string `json:"authorize_url"`
+		}
+	}
+	require.NoError(p.t, common.Unmarshal(w.Body.Bytes(), &response))
+	u, err := url.Parse(response.Data.URL)
+	require.NoError(p.t, err)
+	require.Equal(p.t, "https://gateway.example/mcp-marketplace", u.Scheme+"://"+u.Host+u.Path)
+	ticket := u.Query().Get("mcp_request")
+	require.NotEmpty(p.t, ticket)
+	return ticket
+}
+
+func (p *partnerFixture) consent(ticket, action string, status int) *httptest.ResponseRecorder {
+	p.t.Helper()
+	return p.request("POST", consentPath, p.session, fmt.Sprintf(`{"ticket":%q,"action":%q}`, ticket, action), status)
+}
+
+func TestMCPPartnerRoundTrip(t *testing.T) {
+	p := partner(t)
+	shared := addServer(t, "https://shared.example/mcp", "none")
+	catalog := p.request("GET", partnerBase+"/marketplace", p.access, "", 200)
+	assert.Contains(t, catalog.Body.String(), shared.ID)
+	p.request("POST", partnerBase+"/subscriptions/"+shared.ID, p.access, "{}", 200)
+	res := p.consent(p.ticket(shared.ID), "confirm", 200)
+	assert.Contains(t, res.Body.String(), "result=success")
+	assert.Contains(t, res.Body.String(), "https://partner.example/done")
+	up := mockUpstream(t)
+	w := p.request("POST", partnerBase+"/personal", p.access, fmt.Sprintf(`{"name":"My server","url":%q,"headers":{"X-Demo":"private-value"}}`, up.Resource), 200)
+	var created struct{ Data struct{ ID string } }
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &created))
+	id := created.Data.ID
+	require.NotEmpty(t, id)
+	mine := p.request("GET", partnerBase+"/connections", p.access, "", 200)
+	assert.Contains(t, mine.Body.String(), id)
+	assert.NotContains(t, mine.Body.String(), up.URL)
+	assert.NotContains(t, mine.Body.String(), "private-value")
+	ticket := p.ticket(id)
+	preview := p.consent(ticket, "preview", 200)
+	assert.Contains(t, preview.Body.String(), "My server")
+	assert.Contains(t, preview.Body.String(), "https://partner.example")
+	assert.Zero(t, up.Registration.Load())
+	started := p.consent(ticket, "confirm", 200)
+	p.consent(ticket, "confirm", 400)
+	var auth struct{ Data mcp.ConnectResult }
+	require.NoError(t, common.Unmarshal(started.Body.Bytes(), &auth))
+	target, err := url.Parse(auth.Data.URL)
+	require.NoError(t, err)
+	q := target.Query()
+	require.Equal(t, "https://gateway.example/api/mcp/oauth/callback/"+id, q.Get("redirect_uri"))
+	require.NotEmpty(t, q.Get("state"))
+	assert.NotEqual(t, "app-state&check", q.Get("state"))
+	up.mu.Lock()
+	up.challenge, up.callback = q.Get("code_challenge"), q.Get("redirect_uri")
+	up.mu.Unlock()
+	cookies := started.Result().Cookies()
+	require.Len(t, cookies, 1)
+	assert.True(t, cookies[0].HttpOnly && cookies[0].Secure)
+	callback := func(cookie bool) string {
+		req := httptest.NewRequest("GET", q.Get("redirect_uri")+"?"+url.Values{"state": {q.Get("state")}, "code": {"test-code"}, "iss": {up.URL}, "return_url": {"https://wrong.example/"}}.Encode(), nil)
+		if cookie {
+			req.AddCookie(cookies[0])
+		}
+		rec := httptest.NewRecorder()
+		p.engine.ServeHTTP(rec, req)
+		require.Equal(t, 303, rec.Code)
+		return rec.Header().Get("Location")
+	}
+	assert.Contains(t, callback(false), "https://gateway.example/mcp-marketplace?tab=mine&oauth=failed")
+	assert.Equal(t, "https://partner.example/done?result=success&server_id="+id+"&state=app-state%26check", callback(true))
+	assert.Contains(t, callback(true), "https://gateway.example/mcp-marketplace?tab=mine&oauth=failed")
+	assert.EqualValues(t, 1, up.Exchanges.Load())
+	row, err := model.GetMCPConnection(p.user.Id, id)
+	require.NoError(t, err)
+	require.True(t, row.Enabled)
+	require.NotEmpty(t, row.GrantCipher)
+	assert.NotContains(t, row.GrantCipher, "upstream-access")
+	status := p.request("GET", partnerBase+"/connections/"+id, p.access, "", 200)
+	assert.Contains(t, status.Body.String(), `"authorization_status":"authorized"`)
+	assert.NotContains(t, status.Body.String(), up.URL)
+	assert.NotContains(t, status.Body.String(), "upstream-access")
+	assert.Equal(t, 200, invoke(p.engine, id, p.key, "tools/call", "").Code)
+	p.request("DELETE", partnerBase+"/connections/"+id, p.access, "", 200)
+	denied := invoke(p.engine, id, p.key, "tools/call", "")
+	assert.Equal(t, 403, denied.Code)
+	assert.Contains(t, denied.Body.String(), "MCP_AUTHORIZATION_REQUIRED")
+}
+
+func TestMCPPartnerAccessBoundaries(t *testing.T) {
+	p := partner(t)
+	s := addServer(t, "https://shared.example/mcp", "none")
+	p.exchange("app", "bad", 401)
+	viewer := p.exchange("viewer", "viewer-"+partnerSecret, 200)
+	p.request("GET", partnerBase+"/marketplace", viewer, "", 200)
+	p.request("POST", partnerBase+"/personal", viewer, "{}", 403)
+	p.request("POST", partnerBase+"/connections/"+s.ID+"/authorize", viewer, "{}", 403)
+	p.request("GET", partnerBase+"/connections", p.key, "", 401)
+	p.request("GET", partnerBase+"/connections", p.session, "", 401)
+	assert.Equal(t, 401, invoke(p.engine, s.ID, p.access, "tools/list", "").Code)
+	p.request("POST", partnerBase+"/connections/"+s.ID+"/authorize", p.access, `{"return_url":"https://partner.example/done/other"}`, 400)
+	foreign := addServer(t, "https://private.example/mcp", "none")
+	require.NoError(t, model.DB.Model(foreign).Update("owner_user_id", p.user.Id+1).Error)
+	p.request("GET", partnerBase+"/connections/"+foreign.ID, p.access, "", 404)
+	p.request("POST", partnerBase+"/connections/"+foreign.ID+"/authorize", p.access, "{}", 404)
+	p.request("DELETE", partnerBase+"/connections/"+foreign.ID, p.access, "", 404)
+	for _, tc := range []struct {
+		origin, method string
+		status         int
+	}{
+		{"https://partner.example", "OPTIONS", 204}, {"https://partner.example", "GET", 200},
+		{"https://viewer.example", "GET", 403}, {"https://unknown.example", "OPTIONS", 403},
+	} {
+		req := httptest.NewRequest(tc.method, partnerBase+"/marketplace", nil)
+		req.Header.Set("Origin", tc.origin)
+		req.Header.Set("Authorization", "Bearer "+p.access)
+		if tc.method == "OPTIONS" {
+			req.Header.Set("Access-Control-Request-Method", "GET")
+			req.Header.Set("Access-Control-Request-Headers", "authorization")
+		}
+		rec := httptest.NewRecorder()
+		p.engine.ServeHTTP(rec, req)
+		require.Equal(t, tc.status, rec.Code)
+		if tc.status < 300 {
+			assert.Equal(t, tc.origin, rec.Header().Get("Access-Control-Allow-Origin"))
+			assert.Empty(t, rec.Header().Get("Access-Control-Allow-Credentials"))
+		}
+	}
+	ticket := p.ticket(s.ID)
+	require.NoError(t, model.DB.Model(&model.Token{}).Where("user_id = ?", p.user.Id).Update("status", common.TokenStatusDisabled).Error)
+	p.request("GET", partnerBase+"/marketplace", p.access, "", 401)
+	p.consent(ticket, "confirm", 400)
+}
+
+func TestMCPPartnerConsentGuards(t *testing.T) {
+	p := partner(t)
+	s := addServer(t, "https://shared.example/mcp", "none")
+	ticket := p.ticket(s.ID)
+	body := fmt.Sprintf(`{"ticket":%q,"action":"confirm"}`, ticket)
+	req := httptest.NewRequest("POST", consentPath, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+p.session)
+	rec := httptest.NewRecorder()
+	p.engine.ServeHTTP(rec, req)
+	require.Equal(t, 403, rec.Code)
+	other := &model.User{Username: "other", Status: common.UserStatusEnabled, Role: common.RoleCommonUser, AuthVersion: 1, AffCode: "other"}
+	require.NoError(t, model.DB.Create(other).Error)
+	session, err := service.CreateLoginSession(other.Id, "password", "127.0.0.1", "test")
+	require.NoError(t, err)
+	p.request("POST", consentPath, session.AccessToken, body, 400)
+	denied := p.consent(ticket, "cancel", 200)
+	assert.Contains(t, denied.Body.String(), "https://partner.example/done?result=cancelled")
+	p.consent(ticket, "confirm", 400)
+	_, err = model.GetMCPConnection(p.user.Id, s.ID)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	ticket = p.ticket(s.ID)
+	require.NoError(t, model.DB.Model(&model.AuthFlow{}).Where("user_id = ?", p.user.Id).Update("expires_at", time.Now().Add(-time.Hour)).Error)
+	p.consent(ticket, "confirm", 400)
+	ticket = p.ticket(s.ID)
+	t.Setenv("MCP_INTEGRATION_APPS", "{}")
+	p.consent(ticket, "confirm", 400)
+	p.request("GET", partnerBase+"/marketplace", p.access, "", 401)
+}
+
+func TestMCPBusinessDenialPreservesGrantDuringCheck(t *testing.T) {
+	user, identity := fixture(t)
+	up := mockUpstream(t)
+	s := addServer(t, up.Resource, "oauth")
+	flow := start(t, s, identity, up)
+	complete(t, s, flow, up)
+	before, err := model.GetMCPConnection(user.Id, s.ID)
+	require.NoError(t, err)
+	up.AnonymousHandshake = true
+	up.ToolAuthStatus = 403
+	up.RejectAccess.Store(true)
+	engine, key := gateway(t, user.Id)
+	resp := invoke(engine, s.ID, key, "tools/list", "")
+	require.Equal(t, 403, resp.Code)
+	assert.Contains(t, resp.Body.String(), "MCP_UPSTREAM_FORBIDDEN")
+	require.Error(t, mcp.CheckConnection(context.Background(), s.ID, identity.AuthSessionIdentity))
+	after, err := model.GetMCPConnection(user.Id, s.ID)
+	require.NoError(t, err)
+	assert.True(t, after.Enabled)
+	assert.NotEmpty(t, after.CheckError)
+	assert.Equal(t, before.GrantCipher, after.GrantCipher)
+}

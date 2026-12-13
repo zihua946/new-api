@@ -33,6 +33,7 @@ func SetMCPRouter(engine *gin.Engine) {
 		}
 		c.Next()
 	})
+	session.POST("/integration/consent", middleware.UserCriticalRateLimit("mcp-connect"), controller.MCPIntegrationConsent)
 	session.GET("/marketplace", controller.MCPList)
 	session.GET("/connections", controller.MCPList)
 	session.POST("/subscriptions/:id", middleware.UserCriticalRateLimit("mcp-connect"), controller.MCPMembership)
@@ -54,6 +55,27 @@ func SetMCPRouter(engine *gin.Engine) {
 	admin.POST("/servers/import", middleware.RequirePermission(authz.MCPManage), controller.MCPWriteServer)
 	admin.PUT("/servers/:id", middleware.RequirePermission(authz.MCPManage), controller.MCPWriteServer)
 	admin.DELETE("/servers/:id", middleware.RequirePermission(authz.MCPManage), controller.MCPWriteServer)
+	// Separate scoped bearer routes never accept a dashboard session or PAT.
+	integrations := engine.Group("/api/integrations/mcp", gate, middleware.RouteTag("api"), middleware.DisableCache(), middleware.GlobalAPIRateLimit())
+	integrations.POST("/token", middleware.CriticalRateLimit(), controller.MCPIntegrationToken)
+	integrations.Use(cors.New(cors.Config{
+		AllowOriginFunc: mcpsvc.IntegrationOrigin,
+		AllowMethods:    []string{"GET", "POST", "DELETE", "OPTIONS"},
+		AllowHeaders:    []string{"Authorization", "Content-Type"},
+	}))
+	integrations.OPTIONS("/*path", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	read := controller.RequireMCPIntegration("read")
+	create := controller.RequireMCPIntegration("personal")
+	writeLimit := middleware.UserCriticalRateLimit("mcp-connect")
+	integrations.GET("/marketplace", read, controller.MCPList)
+	integrations.GET("/connections", read, controller.MCPList)
+	integrations.GET("/connections/:id", read, controller.MCPIntegrationConnection)
+	integrations.POST("/personal", create, writeLimit, controller.MCPWriteServer)
+	integrations.POST("/personal/import", create, writeLimit, controller.MCPWriteServer)
+	integrations.POST("/subscriptions/:id", controller.RequireMCPIntegration("authorize"), writeLimit, controller.MCPMembership)
+	integrations.POST("/connections/:id/authorize", controller.RequireMCPIntegration("authorize"), writeLimit, controller.MCPIntegrationAuthorize)
+	integrations.DELETE("/connections/:id", controller.RequireMCPIntegration("disconnect"), writeLimit, controller.MCPIntegrationConnection)
+
 	// Keep the data path outside dashboard gzip and model relay middleware.
 	// Browser clients use explicit API keys, not dashboard cookies. Allow the
 	// protocol's extensible Mcp-Param-* headers; Authorization needs an explicit

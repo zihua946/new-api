@@ -149,6 +149,7 @@ channel.notify_scheduled_subject: "Channel \"{{.Name}}\" (#{{.Id}}) plugin notif
 "MCP session expired. Initialize a new session.": "MCP session expired. Initialize a new session."
 "MCP timeout must be between 1 and 600 seconds.": "MCP timeout must be between 1 and 600 seconds."
 "MCP upstream redirects are not supported.": "MCP upstream redirects are not supported."
+"MCP upstream access denied.": "MCP upstream access denied."
 "MCP upstream request failed.": "MCP upstream request failed."
 "MCP upstream request timed out.": "MCP upstream request timed out."
 "OAuth credentials are isolated per user. Shared headers are used for every enabled user.": "OAuth credentials are isolated per user. Shared headers are used for every enabled user."

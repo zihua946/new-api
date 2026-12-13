@@ -123,3 +123,33 @@ func endpoint(value string) (*url.URL, error) {
 	}
 	return u, nil
 }
+
+// ErrorCode gives clients a stable decision independent of localized messages.
+func ErrorCode(status int, message string) string {
+	switch message {
+	case "Authorize this MCP server in the marketplace first.", "Authorize this MCP server again.":
+		return "MCP_AUTHORIZATION_REQUIRED"
+	case "MCP upstream access denied.":
+		return "MCP_UPSTREAM_FORBIDDEN"
+	case "MCP authorization is refreshing. Retry shortly.":
+		return "MCP_REFRESH_PENDING"
+	case "MCP session expired. Initialize a new session.":
+		return "MCP_SESSION_EXPIRED"
+	case "MCP authorization expired or could not be verified.":
+		return "MCP_INVALID_REQUEST_TICKET"
+	}
+	switch status {
+	case 401:
+		return "MCP_UNAUTHORIZED"
+	case 403:
+		return "MCP_FORBIDDEN"
+	case 404:
+		return "MCP_NOT_FOUND"
+	case 409:
+		return "MCP_CONFLICT"
+	case 400, 413, 422:
+		return "MCP_INVALID_REQUEST"
+	default:
+		return "MCP_REQUEST_FAILED"
+	}
+}

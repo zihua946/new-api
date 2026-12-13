@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"crypto/rand"
+	"errors"
 	"maps"
 	"net/http"
 	"slices"
@@ -369,4 +370,19 @@ func CreateServers(rows []*model.MCPServer) error {
 		}
 	}
 	return err
+}
+
+// ConnectionStatus never includes upstream configuration or credentials.
+func ConnectionStatus(userID int, server *model.MCPServer) (ServerView, error) {
+	base, err := PublicURL()
+	if err != nil {
+		return ServerView{}, err
+	}
+	row, err := model.GetMCPConnection(userID, server.ID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		row = nil
+	} else if err != nil {
+		return ServerView{}, err
+	}
+	return serverView(server, row, base), nil
 }

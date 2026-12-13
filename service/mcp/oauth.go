@@ -32,6 +32,7 @@ type OAuthGrant struct {
 }
 
 type oauthFlow struct {
+	Integration        *IntegrationRequest
 	ConnectionRevision string
 	ServerRevision     string
 	Authorization      model.AuthFlowAuthorization
@@ -52,7 +53,11 @@ func CookieName(state string) string {
 	return "mcp_oauth_" + base64.RawURLEncoding.EncodeToString(digest[:12])
 }
 
-func StartConnection(ctx context.Context, serverID string, identity model.AuthSessionIdentity) (result *ConnectResult, err error) {
+func StartConnection(ctx context.Context, serverID string, identity model.AuthSessionIdentity) (*ConnectResult, error) {
+	return startConnection(ctx, serverID, identity, nil)
+}
+
+func startConnection(ctx context.Context, serverID string, identity model.AuthSessionIdentity, integration *IntegrationRequest) (result *ConnectResult, err error) {
 	if _, _, err := service.ValidateLoginSession(identity); err != nil {
 		return nil, err
 	}
@@ -62,6 +67,9 @@ func StartConnection(ctx context.Context, serverID string, identity model.AuthSe
 	server, err := model.GetMCPServerForUser(serverID, identity.UserID)
 	if err != nil || !server.Enabled {
 		return nil, fail(404, "MCP server is unavailable.")
+	}
+	if integration != nil && (integration.Identity.UserID != identity.UserID || integration.Revision != server.Revision) {
+		return nil, model.ErrMCPConflict
 	}
 	membership, err := model.AddMCPConnection(identity.UserID, serverID)
 	if err != nil {
@@ -144,7 +152,7 @@ func StartConnection(ctx context.Context, serverID string, identity model.AuthSe
 	}
 	cookie := base64.RawURLEncoding.EncodeToString(cookieBytes)
 	hash := sha256.Sum256([]byte(cookie))
-	flow := oauthFlow{ConnectionRevision: row.Revision, ServerRevision: row.ServerRevision, Authorization: model.AuthFlowAuthorization{AuthSessionIdentity: identity}, Meta: *meta, Client: *client, Verifier: verifier, CookieHash: base64.RawURLEncoding.EncodeToString(hash[:])}
+	flow := oauthFlow{Integration: integration, ConnectionRevision: row.Revision, ServerRevision: row.ServerRevision, Authorization: model.AuthFlowAuthorization{AuthSessionIdentity: identity}, Meta: *meta, Client: *client, Verifier: verifier, CookieHash: base64.RawURLEncoding.EncodeToString(hash[:])}
 	payload, err := seal(flow, "flow:"+server.ID)
 	if err != nil {
 		return nil, err
@@ -161,65 +169,88 @@ func StartConnection(ctx context.Context, serverID string, identity model.AuthSe
 	return &ConnectResult{URL: authorizeURL(meta, client, state, oauth2.S256ChallengeFromVerifier(verifier), callback), State: state, Cookie: cookie}, nil
 }
 
-func CompleteConnection(ctx context.Context, serverID, state, cookie, code, issuer, oauthError string) (int, error) {
+// Completion carries a verified return destination only after the browser
+// binding, one-time state and originating login session have been checked.
+type Completion struct {
+	UserID      int
+	Integration *IntegrationRequest
+}
+
+func CompleteConnection(ctx context.Context, serverID, state, cookie, code, issuer, oauthError string) (Completion, error) {
+	var result Completion
 	if len(state) > 256 || len(code) > 8192 || cookie == "" {
-		return 0, fail(400, "MCP authorization expired or could not be verified.")
+		return result, fail(400, "MCP authorization expired or could not be verified.")
 	}
 	match := model.AuthFlowMatch{Purpose: flowPurpose, Provider: serverID}
 	stored, err := model.GetAuthFlow(state, match)
 	if err != nil {
-		return 0, fail(400, "MCP authorization expired or could not be verified.")
+		return result, fail(400, "MCP authorization expired or could not be verified.")
 	}
 	var flow oauthFlow
 	if err = open(stored.Payload, "flow:"+serverID, &flow); err != nil {
-		return 0, err
+		return result, err
 	}
 	hash := sha256.Sum256([]byte(cookie))
 	if subtle.ConstantTimeCompare([]byte(flow.CookieHash), []byte(base64.RawURLEncoding.EncodeToString(hash[:]))) != 1 {
-		return 0, fail(400, "MCP authorization expired or could not be verified.")
+		return result, fail(400, "MCP authorization expired or could not be verified.")
 	}
+	result.UserID = stored.UserId
 	// Consume before any network request. Failure never makes a code reusable.
 	_, err = model.ConsumeAuthFlowWithAction(state, match, func(tx *gorm.DB, _ *model.AuthFlow) error {
 		return model.ValidateAuthSessionWithTx(tx, flow.Authorization.AuthSessionIdentity)
 	})
 	if err != nil {
-		return stored.UserId, fail(400, "MCP authorization expired or could not be verified.")
+		return result, fail(400, "MCP authorization expired or could not be verified.")
+	}
+	if req := flow.Integration; req != nil {
+		if req.ServerID != serverID || req.Identity.UserID != stored.UserId || flow.Authorization.UserID != stored.UserId {
+			return result, model.ErrAuthFlowInvalid
+		}
+		if _, err = req.Identity.validate("authorize", nil); err != nil {
+			return result, err
+		}
+		result.Integration = req
 	}
 	if issuer != "" && issuer != flow.Meta.Issuer || flow.Meta.ResponseIssuer && issuer == "" {
-		return stored.UserId, fail(400, "MCP authorization issuer did not match.")
+		return result, fail(400, "MCP authorization issuer did not match.")
 	}
 	if oauthError != "" || code == "" {
-		return stored.UserId, fail(400, "MCP authorization was not completed.")
+		return result, fail(400, "MCP authorization was not completed.")
 	}
 	server, err := model.GetMCPServerForUser(serverID, stored.UserId)
 	if err != nil || !server.Enabled || server.Revision != flow.ServerRevision {
-		return stored.UserId, model.ErrMCPConflict
+		return result, model.ErrMCPConflict
 	}
 	current, err := model.GetMCPConnection(stored.UserId, serverID)
 	if err != nil || current.Revision != flow.ConnectionRevision {
-		return stored.UserId, model.ErrMCPConflict
+		return result, model.ErrMCPConflict
 	}
 	callback, err := CallbackURL(serverID)
 	if err != nil {
-		return stored.UserId, err
+		return result, err
 	}
 	grant := OAuthGrant{Client: flow.Client, Meta: flow.Meta}
 	err = exchangeToken(ctx, &grant, url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {callback}, "code_verifier": {flow.Verifier}})
 	if err != nil {
 		if _, repairErr := invalidateRejectedOAuthClient(ctx, server.ID, server.Revision, flow.Client, err); repairErr != nil {
-			return stored.UserId, repairErr
+			return result, repairErr
 		}
-		return stored.UserId, err
+		return result, err
 	}
 	if err = service.ValidateStepUpIdentity(flow.Authorization.AuthSessionIdentity); err != nil {
-		return stored.UserId, err
+		return result, err
+	}
+	if result.Integration != nil {
+		if _, err = result.Integration.Identity.validate("authorize", nil); err != nil {
+			return result, err
+		}
 	}
 	encrypted, err := seal(grant, "grant:"+current.ID)
 	if err != nil {
-		return stored.UserId, err
+		return result, err
 	}
 	err = model.UpdateMCPConnection(current, map[string]any{"enabled": true, "grant_cipher": encrypted, "challenge_cipher": "", "auth_status": "oauth", "checked_at": 0, "check_error": ""})
-	return stored.UserId, err
+	return result, err
 }
 
 func exchangeToken(ctx context.Context, grant *OAuthGrant, values url.Values) error {

@@ -33,7 +33,7 @@ func mcpError(c *gin.Context, err error) {
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		status, message = 404, "MCP server is unavailable."
 	}
-	common.ApiErrorStatus(c, status, common.NewMessage(message))
+	common.ApiErrorStatus(c, status, common.NewMessage(message), gin.H{"code": mcpsvc.ErrorCode(status, message)})
 }
 
 func MCPList(c *gin.Context) {
@@ -54,6 +54,11 @@ func MCPList(c *gin.Context) {
 	if err != nil {
 		mcpError(c, err)
 		return
+	}
+	if _, ok := c.Get(integrationIdentityKey); ok {
+		for i := range result.Items {
+			result.Items[i].URL = ""
+		}
 	}
 	common.ApiSuccess(c, result)
 }
@@ -207,10 +212,14 @@ func MCPConnect(c *gin.Context) {
 		mcpError(c, err)
 		return
 	}
+	sendMCPConnection(c, c.Param("id"), result)
+}
+
+func sendMCPConnection(c *gin.Context, serverID string, result *mcpsvc.ConnectResult) {
 	if result.State != "" {
 		base, _ := mcpsvc.PublicURL()
 		http.SetCookie(c.Writer, &http.Cookie{Name: mcpsvc.CookieName(result.State), Value: result.Cookie,
-			Path: "/api/mcp/oauth/callback/" + c.Param("id"), MaxAge: 600, HttpOnly: true, Secure: strings.HasPrefix(base, "https://"), SameSite: http.SameSiteLaxMode})
+			Path: "/api/mcp/oauth/callback/" + serverID, MaxAge: 600, HttpOnly: true, Secure: strings.HasPrefix(base, "https://"), SameSite: http.SameSiteLaxMode})
 	}
 	common.ApiSuccess(c, result)
 }
@@ -233,11 +242,23 @@ func MCPOAuthCallback(c *gin.Context) {
 	}
 	http.SetCookie(c.Writer, &http.Cookie{Name: mcpsvc.CookieName(state), Value: "", Path: "/api/mcp/oauth/callback/" + c.Param("id"),
 		MaxAge: -1, HttpOnly: true, Secure: strings.HasPrefix(base, "https://"), SameSite: http.SameSiteLaxMode})
-	userID, err := mcpsvc.CompleteConnection(c.Request.Context(), c.Param("id"), state, cookie, query.Get("code"), query.Get("iss"), query.Get("error"))
-	mcpAudit(c, userID, "mcp.oauth.complete", err == nil)
+	completion, err := mcpsvc.CompleteConnection(c.Request.Context(), c.Param("id"), state, cookie, query.Get("code"), query.Get("iss"), query.Get("error"))
+	if completion.Integration != nil {
+		c.Set("mcp_app_id", completion.Integration.Identity.AppID)
+	}
+	mcpAudit(c, completion.UserID, "mcp.oauth.complete", err == nil)
 	result := "success"
 	if err != nil {
 		result = "failed"
+	}
+	if completion.Integration != nil {
+		if err != nil && query.Get("error") == "access_denied" {
+			result = "cancelled"
+		}
+		if target, returnErr := completion.Integration.ResultURL(result); returnErr == nil {
+			c.Redirect(http.StatusSeeOther, target)
+			return
+		}
 	}
 	c.Redirect(http.StatusSeeOther, base+"/mcp-marketplace?tab=mine&oauth="+result+"&server="+c.Param("id"))
 }
@@ -311,7 +332,11 @@ func mcpAudit(c *gin.Context, userID int, action string, success bool) {
 			role = user.Role
 		}
 	}
+	fields := model.AuditFields{"server_id": c.Param("id")}
+	if app := c.GetString("mcp_app_id"); app != "" {
+		fields["app_id"] = app
+	}
 	model.RecordAuditLog(c, model.AuditLog{UserId: userID, ActorRole: role, Category: model.AuditCategorySecurity,
 		Action: action, Success: success, Content: action,
-		Other: model.AuditOther{Op: &model.AuditOperation{Action: action, Params: model.AuditFields{"server_id": c.Param("id")}}}})
+		Other: model.AuditOther{Op: &model.AuditOperation{Action: action, Params: fields}}})
 }

@@ -41,7 +41,7 @@ func Gateway(c *gin.Context) {
 		return
 	}
 	key := strings.TrimPrefix(parts[1], "sk-")
-	user, err := authenticateGatewayUser(c, key)
+	user, _, err := gatewayPrincipal(c, key)
 	if err != nil {
 		GatewayError(c, err)
 		return
@@ -69,7 +69,7 @@ func Gateway(c *gin.Context) {
 		return
 	}
 	// Refresh can take time; revoke/configuration checks must be repeated before forwarding.
-	currentUser, err := authenticateGatewayUser(c, key)
+	currentUser, _, err := gatewayPrincipal(c, key)
 	if err != nil {
 		GatewayError(c, err)
 		return
@@ -180,8 +180,12 @@ func Gateway(c *gin.Context) {
 			// Upstream OAuth belongs to the gateway, not the API-key caller.
 			if response.StatusCode == 401 || response.StatusCode == 403 {
 				response.Body.Close()
+				challenge := authorizationChallenge(response.StatusCode, response.Header)
+				if response.StatusCode == 403 && challenge == nil {
+					return fail(403, "MCP upstream access denied.")
+				}
 				if server.AuthMode == "auto" || server.AuthMode == "oauth" {
-					if challenge := authorizationChallenge(response.StatusCode, response.Header); challenge != nil {
+					if challenge != nil {
 						if err := recordAuthorizationChallenge(row, challenge); err != nil {
 							return err
 						}
@@ -227,25 +231,35 @@ func Gateway(c *gin.Context) {
 	proxy.ServeHTTP(c.Writer, c.Request.WithContext(ctx))
 }
 
-func authenticateGatewayUser(c *gin.Context, key string) (*model.User, error) {
+func gatewayPrincipal(c *gin.Context, key string) (*model.User, *model.Token, error) {
 	// Authenticate against live records without touching model billing/cache
 	// state. SQL errors must not print a usable API key in bound parameters.
 	token := &model.Token{}
 	err := model.DB.Session(&gorm.Session{Logger: model.DB.Logger.LogMode(logger.Silent)}).Where(map[string]any{"key": key}).First(token).Error
-	if err != nil || token.Status != common.TokenStatusEnabled || token.ExpiredTime != -1 && token.ExpiredTime <= time.Now().Unix() {
-		return nil, fail(401, "A valid API key is required.")
+	if err != nil || !gatewayKeyActive(token) || model.AccessTokenFingerprint(key) != model.AccessTokenFingerprint(token.Key) {
+		return nil, nil, fail(401, "A valid API key is required.")
 	}
-	if allowed := token.GetIpLimits(); len(allowed) > 0 {
-		ip := net.ParseIP(c.ClientIP())
-		if ip == nil || !common.IsIpInCIDRList(ip, allowed) {
-			return nil, fail(403, "API key access is denied.")
-		}
+	if !gatewayIPAllowed(c, token) {
+		return nil, nil, fail(403, "API key access is denied.")
 	}
 	user, err := model.GetUserById(token.UserId, false)
 	if err != nil || user.Status != common.UserStatusEnabled {
-		return nil, fail(403, "API key access is denied.")
+		return nil, nil, fail(403, "API key access is denied.")
 	}
-	return user, nil
+	return user, token, nil
+}
+
+func gatewayKeyActive(token *model.Token) bool {
+	return token.Status == common.TokenStatusEnabled && (token.ExpiredTime == -1 || token.ExpiredTime > time.Now().Unix())
+}
+
+func gatewayIPAllowed(c *gin.Context, token *model.Token) bool {
+	allowed := token.GetIpLimits()
+	if len(allowed) == 0 {
+		return true
+	}
+	ip := net.ParseIP(c.ClientIP())
+	return ip != nil && common.IsIpInCIDRList(ip, allowed)
 }
 
 func GatewayError(c *gin.Context, err error) {
@@ -262,5 +276,5 @@ func GatewayError(c *gin.Context, err error) {
 	}
 	c.Header("Cache-Control", "no-store")
 	id, _ := c.Get("mcp_rpc_id")
-	c.AbortWithStatusJSON(status, gin.H{"jsonrpc": "2.0", "id": id, "error": gin.H{"code": -32000, "message": i18n.T(c, message)}})
+	c.AbortWithStatusJSON(status, gin.H{"jsonrpc": "2.0", "id": id, "error": gin.H{"code": -32000, "message": i18n.T(c, message), "data": gin.H{"code": ErrorCode(status, message)}}})
 }
