@@ -938,6 +938,10 @@ export const STATIC_I18N_KEYS = [
   'MCP server management',
   'MCP connection change',
   'MCP authorization callback',
+  'MCP integration token issuance',
+  'MCP integration authorization request',
+  'MCP integration authorization cancelled',
+  'MCP upstream access denied.',
   // Audit detail labels for access token grants and account operations.
   '{{count}} permissions',
   '{{count}} permissions are no longer available',

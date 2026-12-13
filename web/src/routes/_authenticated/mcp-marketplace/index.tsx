@@ -23,6 +23,11 @@ import { MCPPage } from '@/features/mcp'
 
 export const Route = createFileRoute('/_authenticated/mcp-marketplace/')({
   validateSearch: z.object({
+    mcp_request: z
+      .string()
+      .regex(/^[a-zA-Z0-9_-]{43}$/)
+      .optional()
+      .catch(undefined),
     tab: z.enum(['marketplace', 'mine']).optional().catch(undefined),
     // TanStack Router JSON-parses numeric query values before validation.
     server: z

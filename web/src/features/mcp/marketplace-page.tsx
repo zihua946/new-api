@@ -49,6 +49,7 @@ import {
   type MCPServer,
 } from './api'
 import { ConnectionDetails } from './connection-details'
+import { IntegrationConsent } from './integration-consent'
 import { ServerCard } from './server-card'
 
 const ServerDialog = lazy(() =>
@@ -75,6 +76,12 @@ interface MutationInput {
 }
 
 export function MarketplacePage() {
+  const { mcp_request: ticket } = useSearch({ strict: false })
+  if (ticket) return <IntegrationConsent key={ticket} ticket={ticket} />
+  return <MarketplaceCatalog />
+}
+
+function MarketplaceCatalog() {
   const { t, i18n } = useTranslation()
   const { status, loading } = useStatus()
   const userID = useAuthStore((state) => state.auth.user?.id)

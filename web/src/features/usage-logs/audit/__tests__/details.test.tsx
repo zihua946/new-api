@@ -80,6 +80,21 @@ afterEach(() => {
 })
 
 it.each([
+  [
+    'mcp.integration.token',
+    'MCP integration token issuance',
+    'MCP 集成令牌签发',
+  ],
+  [
+    'mcp.integration.request',
+    'MCP integration authorization request',
+    'MCP 集成授权请求',
+  ],
+  [
+    'mcp.integration.cancel',
+    'MCP integration authorization cancelled',
+    '已取消 MCP 集成授权',
+  ],
   ['mcp.server.manage', 'MCP server management', 'MCP 服务管理'],
   ['mcp.connection.change', 'MCP connection change', 'MCP 连接变更'],
   ['mcp.oauth.complete', 'MCP authorization callback', 'MCP 授权回调'],

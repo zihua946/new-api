@@ -523,3 +523,92 @@ test('canceling verification preserves personal edits without refreshing or writ
     ).not.toBeInTheDocument()
   )
 })
+
+const consentTicket = 'a'.repeat(43)
+const preview = {
+  success: true,
+  data: {
+    app_id: 'partner',
+    name: 'Library',
+    origin: 'https://partner.example',
+    host: 'library.example',
+  },
+}
+
+test.each([
+  ['Authorize', 'confirm'],
+  ['Cancel', 'cancel'],
+])(
+  'partner consent previews before %s and submits the decision only once',
+  async (button, action) => {
+    const user = userEvent.setup()
+    const post = vi
+      .spyOn(api, 'post')
+      .mockResolvedValueOnce({ data: preview })
+      .mockImplementationOnce(() => new Promise(() => {}))
+    await renderMarketplace('marketplace', '&mcp_request=' + consentTicket)
+    const dialog = within(
+      await screen.findByRole('alertdialog', {
+        name: 'Authorize MCP connection',
+      })
+    )
+    expect(dialog.getByText(/partner wants to connect Library/)).toBeVisible()
+    expect(dialog.getByText('library.example')).toBeVisible()
+    expect(dialog.getByText(/https:\/\/partner.example/)).toBeVisible()
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(post).toHaveBeenCalledWith(
+      '/api/mcp/integration/consent',
+      { ticket: consentTicket, action: 'preview' },
+      expect.objectContaining({ singleUseAuthorization: true })
+    )
+    const submit = dialog.getByRole('button', { name: button })
+    submit.focus()
+    await user.keyboard('{Enter}')
+    await waitFor(() => expect(submit).toBeDisabled())
+    expect(post).toHaveBeenLastCalledWith(
+      '/api/mcp/integration/consent',
+      { ticket: consentTicket, action },
+      expect.objectContaining({
+        headers: { 'X-MCP-Request': '1' },
+        singleUseAuthorization: true,
+      })
+    )
+    expect(post).toHaveBeenCalledTimes(2)
+  }
+)
+
+test('expired partner tickets offer no authorization action', async () => {
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: false,
+      message: 'MCP authorization expired or could not be verified.',
+    },
+  })
+  await renderMarketplace('marketplace', '&mcp_request=' + consentTicket)
+  expect(
+    await screen.findByText(
+      'MCP authorization expired or could not be verified.'
+    )
+  ).toBeVisible()
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  expect(post).toHaveBeenCalledTimes(1)
+})
+
+test('a return address outside the previewed origin cannot be used after confirmation', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(api, 'post')
+    .mockResolvedValueOnce({ data: preview })
+    .mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: { return_url: 'https://another.example/done' },
+      },
+    })
+  await renderMarketplace('marketplace', '&mcp_request=' + consentTicket)
+  await user.click(await screen.findByRole('button', { name: 'Authorize' }))
+  expect(
+    await screen.findByText(
+      'MCP authorization expired or could not be verified.'
+    )
+  ).toBeVisible()
+})
