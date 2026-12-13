@@ -8,15 +8,18 @@
 
 在 new-api 启用 `MCP_ENABLED=true`，设置外部可访问的 HTTPS 源 `MCP_PUBLIC_BASE_URL`，保管稳定的 `MCP_ENCRYPTION_KEY`。所有实例使用相同配置。MCP 无需登记应用或回跳域名。已有的支付跳转域名配置与 MCP 无关。
 
-使用同一模型网关时，known-engine 复用 `NEW_API_BASE_URL`、`NEW_API_OAUTH_PROVIDER_ID` 和 `NEW_API_ADMIN_TOKEN`。确认管理员凭据是仅有 `model_credentials:write` 权限的 root 个人访问令牌（PAT）。只需在 known-engine 后端增加回跳地址。
+使用同一模型网关时，known-engine 复用 `NEW_API_BASE_URL`、`NEW_API_OAUTH_PROVIDER_ID` 和 `NEW_API_ADMIN_TOKEN`。如果模型取钥已经使用下列任一服务凭据，保留原有配置，只在 known-engine 后端增加回跳地址。
+
+- 旧版 Root Admin Token 必须与 new-api 现有的 `MODEL_CREDENTIALS_LEGACY_TOKEN_SHA256` 指纹匹配，且原账号和令牌仍然有效。无需为 MCP 轮换令牌或另配指纹。移除该指纹会同时影响依赖旧令牌的模型取钥和 MCP 授权。
+- 新版 Root 个人访问令牌（PAT）仅授予 `model_credentials:write` 权限。新部署建议使用这一方式。
 
 ```dotenv
 NEW_API_MCP_RETURN_URL=https://engine.example.com/mcp
 ```
 
-- 两端需要一起升级。移除旧的应用注册配置。旧版管理令牌兼容机制只适用于查询模型密钥，发起授权需要专用 PAT。升级前未完成的授权需要重新发起。
+- 旧版令牌的指纹兼容仅适用于模型取钥和发起 MCP 授权，其他接口沿用原有鉴权规则。MCP 授权始终需要后端服务凭据和用户在浏览器中的确认。
 - 仅在需要独立测试环境时同时设置 `NEW_API_MCP_BASE_URL`、`NEW_API_MCP_OAUTH_PROVIDER_ID`、`NEW_API_MCP_ADMIN_TOKEN`。地址与该环境的 new-api 公开 HTTPS 源一致。独立环境应配置自己的专用 PAT，避免影响其他环境的用户。
-- 回跳地址对应 known-engine 的 Vue 路由 `/mcp`。反向代理保留 SPA 路由并将 `/v1/` 转到引擎。禁止记录认证头、凭据响应、OAuth 回调查询串、确认链接或回跳参数。浏览器不接触 PAT、用户 `sk-` 或上游 OAuth 令牌。
+- 回跳地址对应 known-engine 的 Vue 路由 `/mcp`。反向代理保留 SPA 路由并将 `/v1/` 转到引擎。禁止记录认证头、凭据响应、OAuth 回调查询串、确认链接或回跳参数。浏览器不接触管理员凭据、用户 `sk-` 或上游 OAuth 令牌。
 
 ## 浏览器和 known-engine 的接口
 
@@ -49,7 +52,7 @@ NEW_API_MCP_RETURN_URL=https://engine.example.com/mcp
 
 ## 后端协议和工具调用
 
-查询市场、管理个人服务、查验和断开连接时，known-engine 使用专用 PAT 调用 `POST /api/integrations/model-credentials`，按已验证的 Casdoor 身份取得与模型调用相同的 `sk-` 密钥，再用这把密钥请求管理接口或工具网关。无需换取 MCP 访问令牌。查询市场的第二个请求如下。
+查询市场、管理个人服务、查验和断开连接时，known-engine 使用上述服务凭据调用 `POST /api/integrations/model-credentials`，按已验证的 Casdoor 身份取得与模型调用相同的 `sk-` 密钥，再用这把密钥请求管理接口或工具网关。无需换取 MCP 访问令牌。查询市场的第二个请求如下。
 
 ```http
 GET /api/integrations/mcp/marketplace
@@ -58,17 +61,17 @@ Authorization: Bearer sk-<用户的绑定密钥>
 
 new-api 校验密钥状态、有效期、IP 限制、用户状态和 OAuth 绑定中的 `model_token_id`。持有相同绑定密钥的后端具有相同的个人管理权限，包括断开连接。请限制密钥的使用范围和出口 IP。同名普通密钥不具备这些管理权限。
 
-**发起授权需要专用 PAT。** known-engine 从当前登录会话解析用户身份，生成随机 state，只读取后端配置的 HTTPS 回跳地址。一次请求即可取得确认链接。
+**发起授权复用模型取钥的服务凭据。** known-engine 从当前登录会话解析用户身份，生成随机 state，只读取后端配置的 HTTPS 回跳地址。一次请求即可取得确认链接。
 
 ```http
 POST /api/integrations/mcp/connections/abcd1234/authorize
-Authorization: Bearer <专用 root PAT>
+Authorization: Bearer <已配置指纹的旧版 Root Admin Token 或专用 Root PAT>
 Content-Type: application/json
 
 {"provider_id":1,"issuer":"https://login.example.com","subject":"用户的 Casdoor sub","return_url":"https://engine.example.com/mcp","state":"后端生成的随机值"}
 ```
 
-new-api 解析同一用户的模型密钥并检查其有效性，将回跳地址、用户、服务和 state 绑定在加密的授权请求中。仅允许 HTTPS 的 `/mcp` 路径，禁止用户信息、查询串和片段。确认及 OAuth 回调时重新校验 PAT、账号和密钥，使用发起时保存的地址回跳。浏览器参数和上游回调都不能改写目的地。管理接口拒绝带浏览器 Origin 或 Sec-Fetch-Site 的请求。任意持有该权限的 root PAT 的后端都能设置目的地，请仅向受信任的后端签发该权限。
+new-api 解析同一用户的模型密钥并检查其有效性，将回跳地址、用户、服务和 state 绑定在加密的授权请求中。仅允许 HTTPS 的 `/mcp` 路径，禁止用户信息、查询串和片段。确认及 OAuth 回调时重新校验发起授权的管理员凭据、账号和密钥，使用发起时保存的地址回跳。浏览器参数和上游回调都不能改写目的地。管理接口拒绝带浏览器 Origin 或 Sec-Fetch-Site 的请求。任何持有上述服务凭据的后端都能设置目的地。仅将凭据保留在受信任的后端，禁止转发给浏览器、Agent 或上游 MCP 服务。
 
 在已确认任务所有者的 known-engine 后端调用工具。客户端会查询连接，校验返回地址属于配置的 new-api 网关，再使用用户密钥初始化 MCP 会话。
 
