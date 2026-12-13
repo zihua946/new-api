@@ -123,7 +123,7 @@ func MCPWriteServer(c *gin.Context) {
 			mcpError(c, err)
 			return
 		}
-		if existing.Revision != input.Revision {
+		if existing.ManagementRevision() != input.Revision {
 			err = model.ErrMCPConflict
 			mcpError(c, err)
 			return

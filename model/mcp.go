@@ -26,10 +26,20 @@ type MCPServer struct {
 	Timeout       int       `json:"timeout"`
 	Enabled       bool      `json:"enabled"`
 	Revision      string    `json:"revision" gorm:"type:varchar(36);not null"`
+	EditRevision  string    `json:"-" gorm:"type:varchar(36)"`
 	HeadersCipher string    `json:"-" gorm:"type:text"`
 	ClientCipher  string    `json:"-" gorm:"type:text"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// ManagementRevision changes on every edit. Revision only changes when existing
+// authorizations must expire; older rows retain their edit token after migration.
+func (server *MCPServer) ManagementRevision() string {
+	if server.EditRevision != "" {
+		return server.EditRevision
+	}
+	return server.Revision
 }
 
 type MCPUserConnection struct {
@@ -97,8 +107,9 @@ func GetMCPConnection(userID int, serverID string) (*MCPUserConnection, error) {
 }
 
 func UpdateMCPServer(server *MCPServer, expected string) error {
-	result := DB.Model(&MCPServer{}).Where("id = ? AND revision = ?", server.ID, expected).
-		Select("name", "description", "url", "auth_mode", "timeout", "enabled", "revision", "headers_cipher", "client_cipher").Updates(server)
+	server.EditRevision = uuid.NewString()
+	result := mcpManagementRevisionQuery(DB.Model(&MCPServer{}), server.ID, expected).
+		Select("name", "description", "url", "auth_mode", "timeout", "enabled", "revision", "edit_revision", "headers_cipher", "client_cipher").Updates(server)
 	if result.Error != nil {
 		return result.Error
 	}
@@ -106,6 +117,10 @@ func UpdateMCPServer(server *MCPServer, expected string) error {
 		return ErrMCPConflict
 	}
 	return nil
+}
+
+func mcpManagementRevisionQuery(tx *gorm.DB, id, revision string) *gorm.DB {
+	return tx.Where("id = ? AND ((edit_revision <> '' AND edit_revision = ?) OR ((edit_revision IS NULL OR edit_revision = '') AND revision = ?))", id, revision, revision)
 }
 
 // WithMCPClientRegistration serializes registration across replicas. Network work
@@ -132,7 +147,8 @@ func WithMCPClientRegistration(ctx context.Context, id, revision string, update 
 		if encrypted == current.ClientCipher {
 			return nil
 		}
-		updates := map[string]any{"client_cipher": encrypted}
+		current.EditRevision = uuid.NewString()
+		updates := map[string]any{"client_cipher": encrypted, "edit_revision": current.EditRevision}
 		if current.ClientCipher != "" {
 			current.Revision = uuid.NewString()
 			updates["revision"] = current.Revision
@@ -153,7 +169,7 @@ func WithMCPClientRegistration(ctx context.Context, id, revision string, update 
 
 func DeleteMCPServer(id, revision string) error {
 	return DB.Transaction(func(tx *gorm.DB) error {
-		result := tx.Where("id = ? AND revision = ?", id, revision).Delete(&MCPServer{})
+		result := mcpManagementRevisionQuery(tx, id, revision).Delete(&MCPServer{})
 		if result.Error != nil {
 			return result.Error
 		}

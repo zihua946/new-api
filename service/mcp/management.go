@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"crypto/rand"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -79,7 +80,9 @@ func ListServers(userID int, scope string, page int, search string) (*ServerPage
 	if err = mine.Count(&result.MineTotal).Error; err != nil {
 		return nil, err
 	}
-	if err = query.Count(&result.Total).Error; err != nil {
+	if scope == "mine" && search == "" {
+		result.Total = result.MineTotal
+	} else if err = query.Count(&result.Total).Error; err != nil {
 		return nil, err
 	}
 	var servers []model.MCPServer
@@ -103,7 +106,7 @@ func ListServers(userID int, scope string, page int, search string) (*ServerPage
 	for i := range servers {
 		view := serverView(&servers[i], byServer[servers[i].ID], base)
 		if scope == "admin" || servers[i].OwnerUserID == userID {
-			view.URL, view.AuthMode, view.Timeout, view.Revision = servers[i].URL, servers[i].AuthMode, servers[i].Timeout, servers[i].Revision
+			view.URL, view.AuthMode, view.Timeout, view.Revision = servers[i].URL, servers[i].AuthMode, servers[i].Timeout, servers[i].ManagementRevision()
 			view.HasHeaders, view.HasClient = servers[i].HeadersCipher != "", servers[i].ClientCipher != ""
 		}
 		result.Items = append(result.Items, view)
@@ -165,7 +168,7 @@ func ServerDetails(id string, ownerID int) (*ServerView, error) {
 		return nil, err
 	}
 	view := serverView(server, nil, base)
-	view.URL, view.AuthMode, view.Timeout, view.Revision = server.URL, server.AuthMode, server.Timeout, server.Revision
+	view.URL, view.AuthMode, view.Timeout, view.Revision = server.URL, server.AuthMode, server.Timeout, server.ManagementRevision()
 	view.HasHeaders, view.HasClient = server.HeadersCipher != "", server.ClientCipher != ""
 	if server.HeadersCipher != "" {
 		var headers map[string]string
@@ -217,7 +220,6 @@ func NormalizeServer(input ServerInput, existing *model.MCPServer) (*model.MCPSe
 	}
 	server.Name, server.URL, server.AuthMode, server.Timeout, server.Enabled = input.Name, input.URL, input.AuthMode, input.Timeout, input.Enabled
 	server.Description = input.Description
-	server.Revision = uuid.NewString()
 	if input.Headers != nil {
 		headers := make(map[string]string)
 		for name, value := range *input.Headers {
@@ -231,18 +233,22 @@ func NormalizeServer(input ServerInput, existing *model.MCPServer) (*model.MCPSe
 			}
 			headers[name] = value
 		}
-		server.HeadersCipher = ""
-		if len(headers) > 0 {
-			var err error
-			server.HeadersCipher, err = seal(headers, "headers:"+server.ID)
-			if err != nil {
-				return nil, err
+		var saved map[string]string
+		if open(server.HeadersCipher, "headers:"+server.ID, &saved) != nil || !maps.Equal(saved, headers) {
+			server.HeadersCipher = ""
+			if len(headers) > 0 {
+				var err error
+				server.HeadersCipher, err = seal(headers, "headers:"+server.ID)
+				if err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
 	if input.Client != nil {
-		server.ClientCipher = ""
-		if input.Client.ID != "" {
+		if input.Client.ID == "" {
+			server.ClientCipher = ""
+		} else {
 			if _, err := endpoint(input.Client.Issuer); err != nil {
 				return nil, err
 			}
@@ -250,10 +256,13 @@ func NormalizeServer(input ServerInput, existing *model.MCPServer) (*model.MCPSe
 				return nil, fail(400, "Invalid MCP OAuth client configuration.")
 			}
 			input.Client.Registered = false
-			var err error
-			server.ClientCipher, err = seal(input.Client, "client:"+server.ID)
-			if err != nil {
-				return nil, err
+			var saved OAuthClient
+			if open(server.ClientCipher, "client:"+server.ID, &saved) != nil || saved != *input.Client {
+				var err error
+				server.ClientCipher, err = seal(input.Client, "client:"+server.ID)
+				if err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -265,6 +274,11 @@ func NormalizeServer(input ServerInput, existing *model.MCPServer) (*model.MCPSe
 		if headers["Authorization"] != "" {
 			return nil, fail(400, "OAuth mode cannot use a shared Authorization header.")
 		}
+	}
+	if existing == nil || server.URL != existing.URL || server.AuthMode != existing.AuthMode ||
+		server.Timeout != existing.Timeout || server.Enabled != existing.Enabled ||
+		server.HeadersCipher != existing.HeadersCipher || server.ClientCipher != existing.ClientCipher {
+		server.Revision = uuid.NewString()
 	}
 	return server, nil
 }

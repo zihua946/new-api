@@ -434,6 +434,142 @@ func TestMCPReadableGatewayAddresses(t *testing.T) {
 	}
 }
 
+func TestMCPDisplayEditsPreserveConnectionsAndRejectStaleWrites(t *testing.T) {
+	for _, mode := range []string{"oauth", "headers"} {
+		t.Run(mode, func(t *testing.T) {
+			user, identity := fixture(t)
+			up := mockUpstream(t)
+			headers := map[string]string{"X-Tenant": "team"}
+			if mode == "headers" {
+				headers["Authorization"] = "Bearer upstream-header"
+			}
+			input := mcp.ServerInput{Name: "Original", URL: up.Resource, AuthMode: mode, Headers: &headers, Enabled: true, Timeout: 60}
+			server, err := mcp.NormalizeServer(input, nil)
+			require.NoError(t, err)
+			require.NoError(t, mcp.CreateServers([]*model.MCPServer{server}))
+			flow, err := mcp.StartConnection(context.Background(), server.ID, identity.AuthSessionIdentity)
+			require.NoError(t, err)
+			if mode == "oauth" {
+				u, err := url.Parse(flow.URL)
+				require.NoError(t, err)
+				up.challenge, up.callback = u.Query().Get("code_challenge"), u.Query().Get("redirect_uri")
+				// A display edit must also preserve an authorization already in progress.
+				current, err := model.GetMCPServer(server.ID)
+				require.NoError(t, err)
+				input.Description = "Updated during authorization"
+				updated, err := mcp.NormalizeServer(input, current)
+				require.NoError(t, err)
+				require.NoError(t, model.UpdateMCPServer(updated, current.ManagementRevision()))
+				complete(t, server, flow, up)
+			}
+			connection, err := model.GetMCPConnection(user.Id, server.ID)
+			require.NoError(t, err)
+			engine, key := gateway(t, user.Id)
+			response := invoke(engine, server.ID, key, "initialize", "")
+			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			session := response.Header().Get("Mcp-Session-Id")
+			require.NotEmpty(t, session)
+			// The editor resubmits headers; normalization must compare their values.
+			delete(headers, "X-Tenant")
+			headers["x-tenant"] = "team"
+			for _, field := range []string{"name", "description"} {
+				before, err := mcp.ServerDetails(server.ID, 0)
+				require.NoError(t, err)
+				current, err := model.GetMCPServer(server.ID)
+				require.NoError(t, err)
+				if field == "name" {
+					input.Name = "Renamed"
+				} else {
+					input.Description = "New description"
+				}
+				updated, err := mcp.NormalizeServer(input, current)
+				require.NoError(t, err)
+				require.NoError(t, model.UpdateMCPServer(updated, before.Revision))
+				after, err := mcp.ServerDetails(server.ID, 0)
+				require.NoError(t, err)
+				assert.Equal(t, input.Name, after.Name)
+				assert.Equal(t, input.Description, after.Description)
+				assert.NotEqual(t, before.Revision, after.Revision)
+				assert.Equal(t, server.Revision, updated.Revision)
+				page, err := mcp.ListServers(user.Id, "admin", 1, "")
+				require.NoError(t, err)
+				require.Len(t, page.Items, 1)
+				assert.Equal(t, after.Revision, page.Items[0].Revision)
+				loaded, err := model.GetMCPConnection(user.Id, server.ID)
+				require.NoError(t, err)
+				assert.Equal(t, connection, loaded)
+				response = invoke(engine, server.ID, key, "tools/list", session)
+				assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
+				require.ErrorIs(t, model.UpdateMCPServer(current, before.Revision), model.ErrMCPConflict)
+				require.ErrorIs(t, model.DeleteMCPServer(server.ID, before.Revision), model.ErrMCPConflict)
+			}
+			details, err := mcp.ServerDetails(server.ID, 0)
+			require.NoError(t, err)
+			model.LOG_DB = model.DB
+			engine.DELETE("/api/mcp/servers/:id", controller.MCPWriteServer)
+			for _, revision := range []string{server.Revision, details.Revision} {
+				body, err := common.Marshal(mcp.ServerInput{Revision: revision})
+				require.NoError(t, err)
+				response := httptest.NewRecorder()
+				engine.ServeHTTP(response, httptest.NewRequest(http.MethodDelete, "/api/mcp/servers/"+server.ID, strings.NewReader(string(body))))
+				status := http.StatusConflict
+				if revision == details.Revision {
+					status = http.StatusOK
+				}
+				assert.Equal(t, status, response.Code, response.Body.String())
+			}
+		})
+	}
+}
+
+func TestMCPConfigurationEditsStillInvalidateConnections(t *testing.T) {
+	for _, field := range []string{"url", "auth mode", "headers", "clear headers", "client", "clear client", "timeout", "enabled", "same client"} {
+		t.Run(field, func(t *testing.T) {
+			user, _ := fixture(t)
+			up := mockUpstream(t)
+			headers := map[string]string{"Authorization": "Bearer upstream-header"}
+			client := &mcp.OAuthClient{ID: "manual-client", Issuer: up.URL, Method: "none"}
+			input := mcp.ServerInput{Name: "Configured", URL: up.Resource, AuthMode: "headers", Headers: &headers, Client: client, Timeout: 60, Enabled: true}
+			server, err := mcp.NormalizeServer(input, nil)
+			require.NoError(t, err)
+			require.NoError(t, mcp.CreateServers([]*model.MCPServer{server}))
+			row := addConnection(t, user.Id, server)
+			require.NoError(t, model.UpdateMCPConnection(row, map[string]any{"enabled": true}))
+			engine, key := gateway(t, user.Id)
+			require.Equal(t, http.StatusOK, invoke(engine, server.ID, key, "tools/list", "").Code)
+			switch field {
+			case "url":
+				input.URL += "/changed"
+			case "auth mode":
+				input.AuthMode = "auto"
+			case "headers":
+				headers["Authorization"] = "Bearer upstream-replaced"
+			case "clear headers":
+				clear(headers)
+			case "client":
+				client.ID = "replacement-client"
+			case "clear client":
+				client.ID = ""
+			case "timeout":
+				input.Timeout++
+			case "enabled":
+				input.Enabled = false
+			}
+			updated, err := mcp.NormalizeServer(input, server)
+			require.NoError(t, err)
+			require.NoError(t, model.UpdateMCPServer(updated, server.ManagementRevision()))
+			if field == "same client" {
+				assert.Equal(t, server.Revision, updated.Revision)
+				assert.Equal(t, http.StatusOK, invoke(engine, server.ID, key, "tools/list", "").Code)
+			} else {
+				assert.NotEqual(t, server.Revision, updated.Revision)
+				assert.NotEqual(t, http.StatusOK, invoke(engine, server.ID, key, "tools/list", "").Code)
+				require.ErrorIs(t, model.UpdateMCPConnection(row, map[string]any{"enabled": true}), model.ErrMCPConflict)
+			}
+		})
+	}
+}
+
 func TestMCPGatewayValidatesTheWholeReadablePath(t *testing.T) {
 	user, identity := fixture(t)
 	up := mockUpstream(t)
@@ -1661,6 +1797,10 @@ func TestMCPRegistrationTransactionSerializesReplicas(t *testing.T) {
 		require.NoError(t, err)
 	}
 	assert.EqualValues(t, 1, registrations.Load())
+	current, err := model.GetMCPServer(server.ID)
+	require.NoError(t, err)
+	assert.Equal(t, server.Revision, current.Revision, "initial registration preserves pending authorizations")
+	require.ErrorIs(t, model.UpdateMCPServer(server, server.ManagementRevision()), model.ErrMCPConflict, "a stale editor must not erase a concurrent client registration")
 }
 
 func TestMCPMembershipSurvivesFailedDiscoveryAndCancelledAuthorization(t *testing.T) {
@@ -1703,6 +1843,63 @@ func TestMCPMembershipSurvivesFailedDiscoveryAndCancelledAuthorization(t *testin
 	require.Error(t, err)
 	_, err = model.GetMCPConnection(user.Id, oauthServer.ID)
 	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+}
+
+type countQueryLogger struct {
+	logger.Interface
+	counts int
+}
+
+func (l *countQueryLogger) Trace(_ context.Context, _ time.Time, query func() (string, int64), _ error) {
+	sql, _ := query()
+	if strings.HasPrefix(strings.ToLower(sql), "select count(") {
+		l.counts++
+	}
+}
+
+func TestMCPListTotalsReuseOnlyEquivalentCounts(t *testing.T) {
+	user, _ := fixture(t)
+	for _, entry := range []struct {
+		name    string
+		owner   int
+		enabled bool
+	}{
+		{"Alpha shared", 0, true},
+		{"Beta disabled", 0, false},
+		{"Alpha personal", user.Id, true},
+		{"Alpha other owner", user.Id + 1, true},
+	} {
+		server, err := mcp.NormalizeServer(mcp.ServerInput{Name: entry.name, URL: "https://example.com/mcp", Enabled: entry.enabled}, nil)
+		require.NoError(t, err)
+		server.OwnerUserID = entry.owner
+		require.NoError(t, model.DB.Create(server).Error)
+		addConnection(t, user.Id, server)
+	}
+	for _, tc := range []struct {
+		scope, search      string
+		page, total, items int
+		counts             int
+	}{
+		{"mine", "", 1, 3, 3, 1},
+		{"mine", "", 2, 3, 0, 1},
+		{"mine", "Alpha", 1, 2, 2, 2},
+		{"mine", "missing", 1, 0, 0, 2},
+		{"admin", "", 1, 2, 2, 2},
+		{"marketplace", "", 1, 1, 1, 2},
+	} {
+		t.Run(fmt.Sprintf("%s/%s/page%d", tc.scope, tc.search, tc.page), func(t *testing.T) {
+			original := model.DB
+			log := &countQueryLogger{Interface: logger.Default.LogMode(logger.Silent)}
+			model.DB = model.DB.Session(&gorm.Session{Logger: log})
+			t.Cleanup(func() { model.DB = original })
+			page, err := mcp.ListServers(user.Id, tc.scope, tc.page, tc.search)
+			require.NoError(t, err)
+			assert.EqualValues(t, 3, page.MineTotal)
+			assert.EqualValues(t, tc.total, page.Total)
+			assert.Len(t, page.Items, tc.items)
+			assert.Equal(t, tc.counts, log.counts)
+		})
+	}
 }
 
 func TestMCPPersonalServersArePrivateIncludingGatewayAndDetails(t *testing.T) {
@@ -1935,9 +2132,9 @@ func TestMCPReconnectDoesNotUndoPauseAfterConfigurationChanged(t *testing.T) {
 	complete(t, server, start(t, server, proof, up), up)
 	current, err := model.GetMCPServer(server.ID)
 	require.NoError(t, err)
-	updated, err := mcp.NormalizeServer(mcp.ServerInput{Name: "Renamed", URL: current.URL, AuthMode: current.AuthMode, Enabled: true}, current)
+	updated, err := mcp.NormalizeServer(mcp.ServerInput{Name: current.Name, URL: current.URL, AuthMode: current.AuthMode, Timeout: current.Timeout + 1, Enabled: true}, current)
 	require.NoError(t, err)
-	require.NoError(t, model.UpdateMCPServer(updated, current.Revision))
+	require.NoError(t, model.UpdateMCPServer(updated, current.ManagementRevision()))
 	up.probeStarted, up.probeContinue = make(chan struct{}), make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
@@ -2044,7 +2241,7 @@ func TestMCPOwnershipMigrationPreservesExistingCatalogAndMembership(t *testing.T
 	require.NoError(t, model.UpdateMCPConnection(row, map[string]any{"enabled": true}))
 	// Recreate the previous MCP schema with real data before applying the migration.
 	require.NoError(t, model.DB.Migrator().DropIndex(&model.MCPServer{}, "idx_mcp_servers_owner_user_id"))
-	for _, column := range []string{"owner_user_id", "description"} {
+	for _, column := range []string{"owner_user_id", "description", "edit_revision"} {
 		require.NoError(t, model.DB.Migrator().DropColumn(&model.MCPServer{}, column))
 	}
 	for _, column := range []string{"auth_status", "checked_at", "check_error", "challenge_cipher"} {
@@ -2057,6 +2254,7 @@ func TestMCPOwnershipMigrationPreservesExistingCatalogAndMembership(t *testing.T
 	require.NoError(t, err)
 	assert.Zero(t, loaded.OwnerUserID)
 	assert.Equal(t, server.Revision, loaded.Revision)
+	assert.Equal(t, server.Revision, loaded.ManagementRevision())
 	page, err := mcp.ListServers(user.Id, "mine", 1, "")
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1)
@@ -2065,6 +2263,11 @@ func TestMCPOwnershipMigrationPreservesExistingCatalogAndMembership(t *testing.T
 	duplicate := *row
 	duplicate.ID = uuid.NewString()
 	require.Error(t, model.DB.Create(&duplicate).Error)
+	updated, err := mcp.NormalizeServer(mcp.ServerInput{Name: "Renamed after upgrade", URL: loaded.URL, AuthMode: loaded.AuthMode, Timeout: loaded.Timeout, Enabled: true}, loaded)
+	require.NoError(t, err)
+	require.NoError(t, model.UpdateMCPServer(updated, loaded.ManagementRevision()))
+	assert.Equal(t, server.Revision, updated.Revision)
+	require.ErrorIs(t, model.DeleteMCPServer(server.ID, loaded.ManagementRevision()), model.ErrMCPConflict)
 }
 
 func TestMCPPersonalCreationRequiresSessionAndCSRFWithoutProof(t *testing.T) {
