@@ -12,38 +12,6 @@ import (
 
 const integrationIdentityKey = "mcp_integration_identity"
 
-// Only the registered backend holds both client credentials and the user's
-// gateway key. Neither credential is ever returned to browser callers.
-// Apply the shared IP login limit to failed exchanges. Authenticated backend
-// requests share one egress IP and already pass the global and user limits.
-func MCPIntegrationToken(limitFailure gin.HandlerFunc) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		appID, secret, ok := c.Request.BasicAuth()
-		var input struct {
-			Key    string   `json:"api_key"`
-			Scopes []string `json:"scopes"`
-		}
-		var bearer string
-		var identity *mcpsvc.IntegrationIdentity
-		var err error = &mcpsvc.Failure{Status: 401, Message: "A valid API key is required."}
-		if ok && common.DecodeJson(http.MaxBytesReader(c.Writer, c.Request.Body, 4096), &input) == nil {
-			bearer, identity, err = mcpsvc.IssueIntegrationToken(c, appID, secret, input.Key, input.Scopes)
-		}
-		if err != nil {
-			limitFailure(c)
-			if c.IsAborted() {
-				return
-			}
-			mcpError(c, err)
-			mcpAudit(c, 0, "mcp.integration.token", false)
-			return
-		}
-		c.Set("mcp_app_id", identity.AppID)
-		mcpAudit(c, identity.UserID, "mcp.integration.token", true)
-		common.ApiSuccess(c, gin.H{"access_token": bearer, "token_type": "Bearer", "expires_at": identity.ExpiresAt, "scopes": identity.Scopes})
-	}
-}
-
 func RequireMCPIntegration(scope string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		identity, err := mcpsvc.AuthenticateIntegration(c, scope)

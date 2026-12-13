@@ -40,8 +40,7 @@ var accessTokenExemptRoutes = []string{
 	"GET /api/mcp/oauth/client/:id",
 	"GET /api/mcp/oauth/callback/:id",
 
-	// Dedicated MCP client credentials and short-lived integration tokens.
-	"POST /api/integrations/mcp/token",
+	// MCP backend routes authenticate the user key bound to the OAuth identity.
 	"GET /api/integrations/mcp/marketplace",
 	"GET /api/integrations/mcp/connections",
 	"GET /api/integrations/mcp/connections/:id",

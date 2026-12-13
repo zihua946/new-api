@@ -122,7 +122,7 @@ func startConnection(ctx context.Context, serverID string, identity model.AuthSe
 	}
 	// Discovery and dynamic registration may outlast an application or key revocation.
 	if integration != nil {
-		if _, err = integration.Identity.validate("authorize", nil); err != nil {
+		if _, err = integration.Identity.validateConsent(); err != nil {
 			return nil, err
 		}
 	}
@@ -212,7 +212,7 @@ func CompleteConnection(ctx context.Context, serverID, state, cookie, code, issu
 		if req.ServerID != serverID || req.Identity.UserID != stored.UserId || flow.Authorization.UserID != stored.UserId {
 			return result, model.ErrAuthFlowInvalid
 		}
-		if _, err = req.Identity.validate("authorize", nil); err != nil {
+		if _, err = req.Identity.validateConsent(); err != nil {
 			return result, err
 		}
 		result.Integration = req
@@ -247,7 +247,7 @@ func CompleteConnection(ctx context.Context, serverID, state, cookie, code, issu
 		return result, err
 	}
 	if result.Integration != nil {
-		if _, err = result.Integration.Identity.validate("authorize", nil); err != nil {
+		if _, err = result.Integration.Identity.validateConsent(); err != nil {
 			return result, err
 		}
 	}

@@ -6,26 +6,24 @@
 
 两个系统使用同一 Casdoor issuer。new-api 的 OAuth 提供方启用 `sub` 作为用户标识。请核对两个应用为同一用户拿到的 `sub` 一致。用户映射使用服务端的提供方 ID、issuer 和 subject，浏览器不能指定身份。
 
-在 new-api 启用 `MCP_ENABLED=true`，设置外部可访问的 HTTPS 源 `MCP_PUBLIC_BASE_URL`，保管稳定的 `MCP_ENCRYPTION_KEY`。所有实例使用相同配置。每个应用登记一个完整 HTTPS 回跳地址，不含查询串或片段。
+在 new-api 启用 `MCP_ENABLED=true`，设置外部可访问的 HTTPS 源 `MCP_PUBLIC_BASE_URL`，保管稳定的 `MCP_ENCRYPTION_KEY`。所有实例使用相同配置。每个 OAuth 提供方只登记一个应用及完整 HTTPS 回跳地址。未配置、缺少提供方 ID 或重复登记同一提供方时，管理接口拒绝访问。
 
 ```dotenv
-MCP_INTEGRATION_APPS='{"known-engine":{"secret_sha256":"<64 位小写十六进制摘要>","return_url":"https://engine.example.com/mcp","scopes":["read","personal","authorize","disconnect"]}}'
+MCP_INTEGRATION_APPS='{"known-engine":{"provider_id":1,"return_url":"https://engine.example.com/mcp","scopes":["read","personal","authorize","disconnect"]}}'
 ```
 
 known-engine 后端环境变量示例
 
 ```dotenv
-NEW_API_MCP_APP_ID=known-engine
-NEW_API_MCP_APP_SECRET=<独立随机密钥>
 NEW_API_MCP_RETURN_URL=https://engine.example.com/mcp
 NEW_API_MCP_BASE_URL=https://gateway.example.com
 NEW_API_MCP_OAUTH_PROVIDER_ID=1
 NEW_API_MCP_ADMIN_TOKEN=<仅具有 model_credentials:write 权限的 root PAT>
 ```
 
-- 用 `openssl rand -hex 32` 生成独立应用密钥，原文只保存在 known-engine 后端密钥管理系统。new-api 保存该字符串的 SHA-256 摘要，计算时不含换行。不要复用 Casdoor Client Secret。
+- 从旧配置升级时，在 new-api 的 `MCP_INTEGRATION_APPS` 中将 `secret_sha256` 替换为 `provider_id`。该值必须与 known-engine 使用的 new-api OAuth 提供方 ID 相同。删除 known-engine 的 `NEW_API_MCP_APP_ID` 和 `NEW_API_MCP_APP_SECRET`。两端需要一起升级。
 - 最后三项指定独立 MCP 环境。地址应与 new-api 的公开 HTTPS 源一致。只有三项全部省略时才复用模型网关的 `NEW_API_BASE_URL`、`NEW_API_OAUTH_PROVIDER_ID` 和 `NEW_API_ADMIN_TOKEN`。独立环境必须配置自己的专用 PAT，避免测试流量触发其他环境的用户开户。
-- 回跳地址对应 known-engine 的 Vue 路由 `/mcp`。反向代理保留 SPA 路由并将 `/v1/` 转到引擎。禁止记录认证头、换票请求体、OAuth 回调查询串、确认链接或回跳参数。浏览器不接触应用密钥、PAT、用户 `sk-`、管理令牌或上游 OAuth 令牌。
+- 回跳地址对应 known-engine 的 Vue 路由 `/mcp`。反向代理保留 SPA 路由并将 `/v1/` 转到引擎。禁止记录认证头、凭据响应、OAuth 回调查询串、确认链接或回跳参数。浏览器不接触 PAT、用户 `sk-` 或上游 OAuth 令牌。
 
 ## 浏览器和 known-engine 的接口
 
@@ -58,7 +56,16 @@ NEW_API_MCP_ADMIN_TOKEN=<仅具有 model_credentials:write 权限的 root PAT>
 
 ## 后端协议和工具调用
 
-known-engine 使用专用 PAT 调用 `POST /api/integrations/model-credentials` 解析用户密钥，再以应用 Basic 认证、该用户的 `api_key` 和本次操作所需的单一 `scopes` 值调用 `POST /api/integrations/mcp/token`。返回的 5 分钟管理令牌仅在后端当次请求中使用。管理接口在 `/api/integrations/mcp` 下，拒绝带浏览器 Origin 或 Sec-Fetch-Site 的请求。上表的 `complete` 由 known-engine 独立实现。
+known-engine 使用专用 PAT 调用 `POST /api/integrations/model-credentials`，按已验证的 Casdoor 身份取得用户的 `sk-` 密钥。已有该密钥时，可直接使用 `Authorization: Bearer sk-...` 调用管理接口和工具网关。原来的 `POST /api/integrations/mcp/token` 已移除。当前实现每次管理操作都先解析一次用户密钥，随后发送一次业务请求。例如查询市场时，第二个请求为
+
+```http
+GET /api/integrations/mcp/marketplace
+Authorization: Bearer sk-<用户的绑定密钥>
+```
+
+new-api 校验密钥的状态、有效期、IP 限制和用户状态，通过用户的 OAuth 绑定记录 `model_token_id` 找到对应的 `provider_id`，再按服务端配置检查 `read`、`personal`、`authorize` 或 `disconnect` 权限。同名普通密钥不具备管理权限。管理接口拒绝带浏览器 Origin 或 Sec-Fetch-Site 的请求。`complete` 由 known-engine 独立实现。5 分钟确认链接只供已登录的用户在浏览器中确认一次授权。
+
+应用名称是配置标签。任何持有该绑定密钥且满足来源限制的后端都能行使上述权限。只授予需要的权限，妥善保管密钥，按需限制出口 IP。该方案无法区分使用同一密钥的不同后端，也不支持同一提供方下多个应用独立授权。
 
 在已确认任务所有者的 known-engine 后端调用工具。客户端会查询连接，校验返回地址属于配置的 new-api 网关，再使用用户密钥初始化 MCP 会话。
 

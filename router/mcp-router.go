@@ -55,9 +55,9 @@ func SetMCPRouter(engine *gin.Engine) {
 	admin.POST("/servers/import", middleware.RequirePermission(authz.MCPManage), controller.MCPWriteServer)
 	admin.PUT("/servers/:id", middleware.RequirePermission(authz.MCPManage), controller.MCPWriteServer)
 	admin.DELETE("/servers/:id", middleware.RequirePermission(authz.MCPManage), controller.MCPWriteServer)
-	// Separate scoped bearer routes never accept a dashboard session or PAT.
+	// Management requires the API key provisioned for the configured OAuth binding.
 	integrations := engine.Group("/api/integrations/mcp", gate, middleware.RouteTag("api"), middleware.DisableCache(), middleware.GlobalAPIRateLimit())
-	// Only the engine backend exchanges credentials and calls management APIs.
+	// The engine backend sends the user key. Browser requests stay on the engine.
 	// A registered return URL is a redirect destination, never a CORS grant.
 	integrations.Use(func(c *gin.Context) {
 		if c.GetHeader("Origin") != "" || c.GetHeader("Sec-Fetch-Site") != "" {
@@ -66,7 +66,6 @@ func SetMCPRouter(engine *gin.Engine) {
 		}
 		c.Next()
 	})
-	integrations.POST("/token", controller.MCPIntegrationToken(middleware.CriticalRateLimit()))
 	read := controller.RequireMCPIntegration("read")
 	create := controller.RequireMCPIntegration("personal")
 	writeLimit := middleware.UserCriticalRateLimit("mcp-connect")

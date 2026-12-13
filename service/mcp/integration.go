@@ -3,7 +3,6 @@ package mcp
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"net/url"
 	"os"
@@ -18,31 +17,30 @@ import (
 	"gorm.io/gorm"
 )
 
-const (
-	integrationAudience = "mcp-integration-v1"
-	requestPurpose      = "mcp_consent"
-)
+const requestPurpose = "mcp_consent"
 
 var appIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
-// One client registration owns one exact return address. Neither a browser nor
-// an OAuth provider can supply a replacement URL during the flow.
+// Select the registration from the key's server-side OAuth binding. Neither an
+// application name supplied by the caller nor a user-editable key name is proof.
 type integrationApp struct {
-	SecretHash string   `json:"secret_sha256"`
+	ProviderID int `json:"provider_id"`
+	id         string
 	ReturnURL  string   `json:"return_url"`
 	Scopes     []string `json:"scopes"`
 	origin     string
 }
 
-func integrationApps() map[string]integrationApp {
+func integrationApps() map[int]integrationApp {
 	var apps map[string]integrationApp
 	if common.UnmarshalJsonStr(os.Getenv("MCP_INTEGRATION_APPS"), &apps) != nil {
 		return nil
 	}
+	byProvider := make(map[int]integrationApp, len(apps))
 	for id, app := range apps {
 		u, err := endpoint(app.ReturnURL)
-		key, keyErr := hex.DecodeString(app.SecretHash)
-		if !appIDPattern.MatchString(id) || keyErr != nil || len(key) != sha256.Size ||
+		_, duplicate := byProvider[app.ProviderID]
+		if !appIDPattern.MatchString(id) || app.ProviderID <= 0 || duplicate ||
 			err != nil || u.Scheme != "https" || u.RawQuery != "" || u.ForceQuery ||
 			strings.ContainsAny(app.ReturnURL, "#\\") || len(app.Scopes) == 0 {
 			return nil
@@ -58,102 +56,92 @@ func integrationApps() map[string]integrationApp {
 				return nil
 			}
 		}
-		apps[id] = app
+		app.id = id
+		byProvider[app.ProviderID] = app
 	}
-	return apps
+	return byProvider
 }
 
-// A management token is not a dashboard session or an MCP invocation key.
-// Keep only references and fingerprints so it cannot recover either secret.
+// Keep references and fingerprints in the sealed consent and OAuth flows.
+// Never persist the user API key in either flow.
 type IntegrationIdentity struct {
 	AppID       string
 	ConfigHash  string
 	UserID      int
 	AuthVersion int64
-	Scopes      []string
 	TokenID     int
 	KeyHash     string
-	ExpiresAt   int64
 }
 
-func (app integrationApp) fingerprint() string {
-	data, _ := common.Marshal(app)
-	hash := sha256.Sum256(data)
-	return hex.EncodeToString(hash[:])
-}
-
-func IssueIntegrationToken(c *gin.Context, appID, secret, apiKey string, scopes []string) (string, *IntegrationIdentity, error) {
-	app, ok := integrationApps()[appID]
-	digest := sha256.Sum256([]byte(secret))
-	if !ok || len(secret) < 32 || subtle.ConstantTimeCompare([]byte(hex.EncodeToString(digest[:])), []byte(app.SecretHash)) != 1 {
-		return "", nil, fail(401, "A valid API key is required.")
+func integrationForKey(user *model.User, token *model.Token, scope string) (*IntegrationIdentity, integrationApp, error) {
+	denied := fail(403, "API key access is denied.")
+	apps := integrationApps()
+	if len(apps) == 0 {
+		return nil, integrationApp{}, denied
 	}
-	if scopes == nil {
-		scopes = app.Scopes
+	var bindings []model.UserOAuthBinding
+	err := model.DB.Where("user_id = ? AND model_token_id = ?", user.Id, token.Id).Limit(2).Find(&bindings).Error
+	if err != nil || len(bindings) != 1 || bindings[0].ProviderUserId == "" {
+		return nil, integrationApp{}, denied
 	}
-	if len(scopes) == 0 || len(scopes) > len(app.Scopes) {
-		return "", nil, fail(403, "API key access is denied.")
+	binding := bindings[0]
+	app, ok := apps[binding.ProviderId]
+	if !ok || !slices.Contains(app.Scopes, scope) {
+		return nil, integrationApp{}, denied
 	}
-	for _, scope := range scopes {
-		if !slices.Contains(app.Scopes, scope) {
-			return "", nil, fail(403, "API key access is denied.")
-		}
+	provider, err := model.GetCustomOAuthProviderById(binding.ProviderId)
+	if err != nil || !provider.Enabled || provider.UserIdField != "sub" || provider.WellKnown == "" || provider.AccessPolicy != "" {
+		return nil, integrationApp{}, denied
 	}
-	key, ok := strings.CutPrefix(apiKey, "sk-")
-	if !ok || key == "" || len(key) > 512 {
-		return "", nil, fail(401, "A valid API key is required.")
-	}
-	user, token, err := gatewayPrincipal(c, key)
+	// Configuration changes, account rebinding and key rotation invalidate
+	// outstanding confirmations even when the user and server IDs are unchanged.
+	data, err := common.Marshal([]any{app, binding.Id, binding.ProviderUserId, provider.WellKnown})
 	if err != nil {
-		return "", nil, err
+		return nil, integrationApp{}, err
 	}
+	hash := sha256.Sum256(data)
 	identity := &IntegrationIdentity{
-		AppID: appID, Scopes: scopes, ConfigHash: app.fingerprint(), UserID: user.Id, AuthVersion: user.AuthVersion,
-		TokenID: token.Id, KeyHash: model.AccessTokenFingerprint(key), ExpiresAt: time.Now().Add(5 * time.Minute).Unix(),
+		AppID: app.id, ConfigHash: hex.EncodeToString(hash[:]), UserID: user.Id,
+		AuthVersion: user.AuthVersion, TokenID: token.Id, KeyHash: model.AccessTokenFingerprint(token.Key),
 	}
-	bearer, err := seal(identity, integrationAudience)
-	return bearer, identity, err
-}
-
-// The backend key's IP restrictions apply to the exchange and each delegated
-// request. Browser consent uses its own authenticated dashboard session.
-func (identity IntegrationIdentity) validate(scope string, c *gin.Context) (integrationApp, error) {
-	app, ok := integrationApps()[identity.AppID]
-	if !ok || identity.ConfigHash != app.fingerprint() {
-		return app, fail(401, "A valid API key is required.")
-	}
-	if !slices.Contains(identity.Scopes, scope) {
-		return app, fail(403, "API key access is denied.")
-	}
-	key, err := model.GetTokenByIds(identity.TokenID, identity.UserID)
-	if err != nil || model.AccessTokenFingerprint(key.Key) != identity.KeyHash || !gatewayKeyActive(key) {
-		return app, fail(401, "A valid API key is required.")
-	}
-	if c != nil && !gatewayIPAllowed(c, key) {
-		return app, fail(403, "API key access is denied.")
-	}
-	user, err := model.GetUserById(identity.UserID, false)
-	if err != nil || user.Status != common.UserStatusEnabled || user.AuthVersion != identity.AuthVersion {
-		return app, fail(403, "API key access is denied.")
-	}
-	return app, nil
+	return identity, app, nil
 }
 
 func AuthenticateIntegration(c *gin.Context, scope string) (*IntegrationIdentity, error) {
 	parts := strings.Fields(c.GetHeader("Authorization"))
-	var identity IntegrationIdentity
-	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || len(parts[1]) > 2048 ||
-		open(parts[1], integrationAudience, &identity) != nil || identity.ExpiresAt <= time.Now().Unix() {
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || len(parts[1]) > 515 {
 		return nil, fail(401, "A valid API key is required.")
 	}
-	if _, err := identity.validate(scope, c); err != nil {
+	key, ok := strings.CutPrefix(parts[1], "sk-")
+	if !ok || key == "" {
+		return nil, fail(401, "A valid API key is required.")
+	}
+	user, token, err := gatewayPrincipal(c, key)
+	if err != nil {
 		return nil, err
 	}
-	return &identity, nil
+	identity, _, err := integrationForKey(user, token, scope)
+	return identity, err
 }
 
-// IntegrationRequest is sealed into both the consent ticket and OAuth state.
-// The short management credential may expire while the user is signing in.
+// The originating backend's IP restrictions are checked at the API boundary.
+// Consent and OAuth callbacks arrive from the user's browser.
+func (identity IntegrationIdentity) validateConsent() (integrationApp, error) {
+	key, err := model.GetTokenByIds(identity.TokenID, identity.UserID)
+	if err != nil || !gatewayKeyActive(key) {
+		return integrationApp{}, fail(401, "A valid API key is required.")
+	}
+	user, err := model.GetUserById(identity.UserID, false)
+	if err != nil || user.Status != common.UserStatusEnabled {
+		return integrationApp{}, fail(403, "API key access is denied.")
+	}
+	current, app, err := integrationForKey(user, key, "authorize")
+	if err != nil || *current != identity {
+		return integrationApp{}, fail(403, "API key access is denied.")
+	}
+	return app, nil
+}
+
 type IntegrationRequest struct {
 	Identity IntegrationIdentity
 	ServerID string
@@ -162,7 +150,7 @@ type IntegrationRequest struct {
 }
 
 func (request *IntegrationRequest) ResultURL(result string) (string, error) {
-	app, err := request.Identity.validate("authorize", nil)
+	app, err := request.Identity.validateConsent()
 	if err != nil {
 		return "", err
 	}
@@ -171,7 +159,10 @@ func (request *IntegrationRequest) ResultURL(result string) (string, error) {
 }
 
 func NewIntegrationRequest(identity IntegrationIdentity, id, returnURL, state string) (string, error) {
-	app := integrationApps()[identity.AppID]
+	app, err := identity.validateConsent()
+	if err != nil {
+		return "", err
+	}
 	if (returnURL != "" && app.ReturnURL != returnURL) || strings.TrimSpace(state) == "" || len(state) > 256 || strings.ContainsAny(state, "\r\n\t") {
 		return "", fail(400, "Invalid MCP configuration.")
 	}
@@ -217,7 +208,7 @@ func IntegrationConsent(ticket string, identity model.AuthSessionIdentity, consu
 	if err != nil || open(flow.Payload, requestPurpose, &req) != nil || req.Identity.UserID != identity.UserID || req.Identity.AppID != flow.Provider {
 		return nil, nil, invalid
 	}
-	app, err := req.Identity.validate("authorize", nil)
+	app, err := req.Identity.validateConsent()
 	if err != nil {
 		return nil, nil, invalid
 	}
