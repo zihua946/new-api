@@ -2250,7 +2250,9 @@ func TestMCPAnonymousHandshakeChallengesEnterOAuth(t *testing.T) {
 			initial, err := mcp.StartConnection(context.Background(), server.ID, identity.AuthSessionIdentity)
 			require.NoError(t, err)
 			assert.Empty(t, initial.URL)
-			other := addConnection(t, user.Id+100, server)
+			addConnection(t, user.Id+100, server)
+			other, err := model.GetMCPConnection(user.Id+100, server.ID)
+			require.NoError(t, err)
 			engine, key := gateway(t, user.Id)
 			if tc.check {
 				require.Error(t, mcp.CheckConnection(context.Background(), server.ID, identity.AuthSessionIdentity))
