@@ -367,8 +367,9 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/billing-unit-invitations/self":                     accessTokenScopeRule("wallet:read"),
 	"POST /api/billing-unit-invitations/:invitation_id/:action":  accessTokenScopeRule("wallet:write"),
 
-	// Trusted platform callers use a token dedicated to this endpoint.
-	modelCredentialAccessTokenRoute: accessTokenScopeRule(service.ModelCredentialAccessTokenScope),
+	// Only provisioning and starting user-confirmed MCP authorization share this grant.
+	modelCredentialAccessTokenRoute:                        accessTokenScopeRule(service.ModelCredentialAccessTokenScope),
+	"POST /api/integrations/mcp/connections/:id/authorize": accessTokenScopeRule(service.ModelCredentialAccessTokenScope),
 
 	// router/relay-router.go
 	"POST /pg/chat/completions": accessTokenSessionRule,

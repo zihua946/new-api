@@ -55,10 +55,9 @@ func SetMCPRouter(engine *gin.Engine) {
 	admin.POST("/servers/import", middleware.RequirePermission(authz.MCPManage), controller.MCPWriteServer)
 	admin.PUT("/servers/:id", middleware.RequirePermission(authz.MCPManage), controller.MCPWriteServer)
 	admin.DELETE("/servers/:id", middleware.RequirePermission(authz.MCPManage), controller.MCPWriteServer)
-	// Management requires the API key provisioned for the configured OAuth binding.
+	// Management requires the API key provisioned for the user OAuth binding.
 	integrations := engine.Group("/api/integrations/mcp", gate, middleware.RouteTag("api"), middleware.DisableCache(), middleware.GlobalAPIRateLimit())
-	// The engine backend sends the user key. Browser requests stay on the engine.
-	// A registered return URL is a redirect destination, never a CORS grant.
+	// Browser requests stay on the engine, including requests to start authorization.
 	integrations.Use(func(c *gin.Context) {
 		if c.GetHeader("Origin") != "" || c.GetHeader("Sec-Fetch-Site") != "" {
 			c.AbortWithStatus(http.StatusForbidden)
@@ -66,17 +65,18 @@ func SetMCPRouter(engine *gin.Engine) {
 		}
 		c.Next()
 	})
-	read := controller.RequireMCPIntegration("read")
-	create := controller.RequireMCPIntegration("personal")
 	writeLimit := middleware.UserCriticalRateLimit("mcp-connect")
-	integrations.GET("/marketplace", read, controller.MCPList)
-	integrations.GET("/connections", read, controller.MCPList)
-	integrations.GET("/connections/:id", read, controller.MCPIntegrationConnection)
-	integrations.POST("/personal", create, writeLimit, controller.MCPWriteServer)
-	integrations.POST("/personal/import", create, writeLimit, controller.MCPWriteServer)
-	integrations.POST("/subscriptions/:id", controller.RequireMCPIntegration("authorize"), writeLimit, controller.MCPMembership)
-	integrations.POST("/connections/:id/authorize", controller.RequireMCPIntegration("authorize"), writeLimit, controller.MCPIntegrationAuthorize)
-	integrations.DELETE("/connections/:id", controller.RequireMCPIntegration("disconnect"), writeLimit, controller.MCPIntegrationConnection)
+	// Only the trusted backend can supply a return destination. User keys alone
+	// may manage connections but cannot choose a browser redirect.
+	integrations.POST("/connections/:id/authorize", middleware.RootAuth(), controller.RequireMCPAuthorization, writeLimit, controller.MCPIntegrationAuthorize)
+	integrations.Use(controller.RequireMCPIntegration)
+	integrations.GET("/marketplace", controller.MCPList)
+	integrations.GET("/connections", controller.MCPList)
+	integrations.GET("/connections/:id", controller.MCPIntegrationConnection)
+	integrations.POST("/personal", writeLimit, controller.MCPWriteServer)
+	integrations.POST("/personal/import", writeLimit, controller.MCPWriteServer)
+	integrations.POST("/subscriptions/:id", writeLimit, controller.MCPMembership)
+	integrations.DELETE("/connections/:id", writeLimit, controller.MCPIntegrationConnection)
 
 	// Keep the data path outside dashboard gzip and model relay middleware.
 	// Browser clients use explicit API keys, not dashboard cookies. Allow the

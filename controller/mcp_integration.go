@@ -12,19 +12,17 @@ import (
 
 const integrationIdentityKey = "mcp_integration_identity"
 
-func RequireMCPIntegration(scope string) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		identity, err := mcpsvc.AuthenticateIntegration(c, scope)
-		if err != nil {
-			mcpError(c, err)
-			c.Abort()
-			return
-		}
-		c.Set(integrationIdentityKey, identity)
-		c.Set("id", identity.UserID)
-		c.Set("mcp_app_id", identity.AppID)
-		c.Next()
+func RequireMCPIntegration(c *gin.Context) {
+	identity, err := mcpsvc.AuthenticateIntegration(c)
+	if err != nil {
+		mcpError(c, err)
+		c.Abort()
+		return
 	}
+	c.Set(integrationIdentityKey, identity)
+	c.Set("id", identity.UserID)
+	c.Set("mcp_app_id", mcpsvc.IntegrationApp)
+	c.Next()
 }
 
 func MCPIntegrationConnection(c *gin.Context) {
@@ -52,23 +50,35 @@ func MCPIntegrationConnection(c *gin.Context) {
 	common.ApiSuccess(c, status)
 }
 
-func MCPIntegrationAuthorize(c *gin.Context) {
-	identity := c.MustGet(integrationIdentityKey).(*mcpsvc.IntegrationIdentity)
-	var input struct {
-		ReturnURL string `json:"return_url"`
-		State     string `json:"state"`
-	}
+func RequireMCPAuthorization(c *gin.Context) {
+	var input mcpsvc.AuthorizationInput
 	if common.DecodeJson(http.MaxBytesReader(c.Writer, c.Request.Body, 8192), &input) != nil {
 		mcpError(c, &mcpsvc.Failure{Status: 400, Message: "Invalid MCP configuration."})
+		c.Abort()
 		return
 	}
-	target, err := mcpsvc.NewIntegrationRequest(*identity, c.Param("id"), input.ReturnURL, input.State)
+	req, err := mcpsvc.NewIntegrationRequest(c, input)
 	if err != nil {
 		mcpError(c, err)
-		mcpAudit(c, identity.UserID, "mcp.integration.request", false)
+		c.Abort()
 		return
 	}
-	mcpAudit(c, identity.UserID, "mcp.integration.request", true)
+	// Limit by the connection owner. Restore the PAT actor for access auditing.
+	c.Set("mcp_authorization", req)
+	c.Set("mcp_app_id", mcpsvc.IntegrationApp)
+	c.Set("id", req.Identity.UserID)
+	defer c.Set("id", req.AdminID)
+	c.Next()
+}
+
+func MCPIntegrationAuthorize(c *gin.Context) {
+	req := c.MustGet("mcp_authorization").(*mcpsvc.IntegrationRequest)
+	target, err := req.AuthorizationURL()
+	mcpAudit(c, req.AdminID, "mcp.integration.request", err == nil)
+	if err != nil {
+		mcpError(c, err)
+		return
+	}
 	common.ApiSuccess(c, gin.H{"authorize_url": target})
 }
 

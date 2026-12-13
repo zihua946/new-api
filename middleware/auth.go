@@ -313,7 +313,7 @@ func enforceAccessTokenRoute(c *gin.Context, lookup *accessTokenLookup, abort bo
 		common.SysError(common.LogText("access token route is not declared: %s", key))
 		code, reason, message = "ACCESS_TOKEN_ROUTE_UNDECLARED", "route_undeclared", common.NewMessage("Unauthorized, insufficient privileges")
 	// Dedicated provisioning tokens must also be rejected on routes that normally accept any PAT.
-	case key != modelCredentialAccessTokenRoute && service.AccessTokenScopeGranted(scopes, service.ModelCredentialAccessTokenScope):
+	case rule.scope != service.ModelCredentialAccessTokenScope && service.AccessTokenScopeGranted(scopes, service.ModelCredentialAccessTokenScope):
 		code, reason, message = "ACCESS_TOKEN_SCOPE_DENIED", "scope_denied", common.NewMessage("Unauthorized, insufficient privileges")
 	case rule.kind == accessTokenRuleAny, service.AccessTokenScopeGranted(scopes, rule.scope):
 		return true

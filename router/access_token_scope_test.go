@@ -47,7 +47,6 @@ var accessTokenExemptRoutes = []string{
 	"POST /api/integrations/mcp/personal",
 	"POST /api/integrations/mcp/personal/import",
 	"POST /api/integrations/mcp/subscriptions/:id",
-	"POST /api/integrations/mcp/connections/:id/authorize",
 	"DELETE /api/integrations/mcp/connections/:id",
 
 	// Anonymous account entry points.

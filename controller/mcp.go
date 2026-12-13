@@ -244,7 +244,7 @@ func MCPOAuthCallback(c *gin.Context) {
 		MaxAge: -1, HttpOnly: true, Secure: strings.HasPrefix(base, "https://"), SameSite: http.SameSiteLaxMode})
 	completion, err := mcpsvc.CompleteConnection(c.Request.Context(), c.Param("id"), state, cookie, query.Get("code"), query.Get("iss"), query.Get("error"))
 	if completion.Integration != nil {
-		c.Set("mcp_app_id", completion.Integration.Identity.AppID)
+		c.Set("mcp_app_id", mcpsvc.IntegrationApp)
 	}
 	mcpAudit(c, completion.UserID, "mcp.oauth.complete", err == nil)
 	result := "success"
