@@ -79,7 +79,7 @@ export function IntegrationConsent(props: { ticket: string }) {
     },
     meta: { errorToast: false },
   })
-  if (preview.isError || decision.isError) {
+  if (window.top !== window.self || preview.isError || decision.isError) {
     return (
       <ErrorState
         title={t('MCP authorization expired or could not be verified.')}
@@ -98,6 +98,7 @@ export function IntegrationConsent(props: { ticket: string }) {
             {t('{{app}} wants to connect {{server}} to your account.', {
               app: app.app_id,
               server: app.name,
+              interpolation: { escapeValue: false },
             })}
           </p>
           <p>
@@ -111,6 +112,7 @@ export function IntegrationConsent(props: { ticket: string }) {
           <p>
             {t('Return to {{origin}} after authorization.', {
               origin: app.origin,
+              interpolation: { escapeValue: false },
             })}
           </p>
           <p>

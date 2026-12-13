@@ -546,7 +546,7 @@ test.each([
       .spyOn(api, 'post')
       .mockResolvedValueOnce({ data: preview })
       .mockImplementationOnce(() => new Promise(() => {}))
-    await renderMarketplace('marketplace', '&mcp_request=' + consentTicket)
+    await renderMarketplace('marketplace', `&mcp_request=${consentTicket}`)
     const dialog = within(
       await screen.findByRole('alertdialog', {
         name: 'Authorize MCP connection',
@@ -584,7 +584,7 @@ test('expired partner tickets offer no authorization action', async () => {
       message: 'MCP authorization expired or could not be verified.',
     },
   })
-  await renderMarketplace('marketplace', '&mcp_request=' + consentTicket)
+  await renderMarketplace('marketplace', `&mcp_request=${consentTicket}`)
   expect(
     await screen.findByText(
       'MCP authorization expired or could not be verified.'
@@ -604,7 +604,7 @@ test('a return address outside the previewed origin cannot be used after confirm
         data: { return_url: 'https://another.example/done' },
       },
     })
-  await renderMarketplace('marketplace', '&mcp_request=' + consentTicket)
+  await renderMarketplace('marketplace', `&mcp_request=${consentTicket}`)
   await user.click(await screen.findByRole('button', { name: 'Authorize' }))
   expect(
     await screen.findByText(
