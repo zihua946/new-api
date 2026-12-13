@@ -75,21 +75,28 @@ type AuthorizationInput struct {
 }
 
 type IntegrationRequest struct {
-	Identity IntegrationIdentity
-	AdminID  int
-	PATID    int
-	Origin   string
-	ServerID string
-	Revision string
-	State    string
+	Identity       IntegrationIdentity
+	AdminID        int
+	PATID          int
+	LegacyAdminRef string `json:",omitempty"`
+	Origin         string
+	ServerID       string
+	Revision       string
+	State          string
 }
 
-// Only the backend holding the provisioning PAT can choose the return origin.
+// Only the backend holding the provisioning credential can choose the return origin.
 // Bind it to this request. The browser and the upstream cannot supply it later.
 func NewIntegrationRequest(c *gin.Context, input AuthorizationInput) (*IntegrationRequest, error) {
 	denied := fail(403, "API key access is denied.")
 	adminID, patID := c.GetInt("id"), c.GetInt("access_token_id")
-	if patID <= 0 || c.GetInt("role") != common.RoleRootUser {
+	// RootAuth accepts a legacy token on this route only if its fingerprint
+	// is pinned for model provisioning. A dashboard session has neither grant.
+	var legacyRef string
+	if c.GetBool("access_token_legacy") {
+		legacyRef = c.GetString("access_token_ref")
+	}
+	if c.GetInt("role") != common.RoleRootUser || (patID <= 0 && legacyRef == "") {
 		return nil, denied
 	}
 	invalid := fail(400, "Invalid MCP configuration.")
@@ -122,19 +129,26 @@ func NewIntegrationRequest(c *gin.Context, input AuthorizationInput) (*Integrati
 		identity.IssuerHash != model.AccessTokenFingerprint(strings.TrimRight(input.Issuer, "/")+"/.well-known/openid-configuration") {
 		return nil, denied
 	}
-	return &IntegrationRequest{Identity: *identity, AdminID: adminID, PATID: patID, Origin: origin, ServerID: c.Param("id"), State: input.State}, nil
+	return &IntegrationRequest{
+		Identity: *identity, AdminID: adminID, PATID: patID, LegacyAdminRef: legacyRef,
+		Origin: origin, ServerID: c.Param("id"), State: input.State,
+	}, nil
 }
 
 // The backend IP was checked when creating the request. Browser consent and
-// callbacks must still honor a revoked PAT, user key or SSO binding.
+// callbacks must still honor a revoked admin credential, user key or SSO binding.
 func (request *IntegrationRequest) validateConsent() error {
 	denied := fail(403, "API key access is denied.")
-	pat, err := model.GetUserAccessToken(request.AdminID, request.PATID)
-	if err != nil || pat.Expired(common.GetTimestamp()) || !service.AccessTokenScopeGranted(pat.GetScopes(), service.ModelCredentialAccessTokenScope) {
-		return denied
-	}
-	admin, err := model.GetUserById(request.AdminID, false)
-	if err != nil || admin.Role != common.RoleRootUser || admin.Status != common.UserStatusEnabled {
+	if request.PATID > 0 {
+		pat, err := model.GetUserAccessToken(request.AdminID, request.PATID)
+		if err != nil || pat.Expired(common.GetTimestamp()) || !service.AccessTokenScopeGranted(pat.GetScopes(), service.ModelCredentialAccessTokenScope) {
+			return denied
+		}
+		admin, err := model.GetUserById(request.AdminID, false)
+		if err != nil || admin.Role != common.RoleRootUser || admin.Status != common.UserStatusEnabled {
+			return denied
+		}
+	} else if !model.MCPLegacyAdminCredentialActive(request.AdminID, request.LegacyAdminRef) {
 		return denied
 	}
 	identity := request.Identity

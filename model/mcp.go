@@ -2,7 +2,10 @@ package model
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -13,6 +16,22 @@ import (
 )
 
 var ErrMCPConflict = errors.New("MCP configuration changed. Reload and try again.")
+
+// MCP consent spans multiple requests. Recheck the original legacy credential
+// against both the deployment pin and the current root account without storing
+// a usable admin token in the flow.
+func MCPLegacyAdminCredentialActive(adminID int, legacyRef string) bool {
+	configured := strings.ToLower(strings.TrimSpace(os.Getenv(modelCredentialLegacyTokenEnv)))
+	if adminID <= 0 || legacyRef == "" || subtle.ConstantTimeCompare([]byte(configured), []byte(legacyRef)) != 1 {
+		return false
+	}
+	var admin User
+	if err := DB.Select("id", "role", "status", "access_token").First(&admin, adminID).Error; err != nil {
+		return false
+	}
+	return admin.Role == common.RoleRootUser && admin.Status == common.UserStatusEnabled &&
+		subtle.ConstantTimeCompare([]byte(AccessTokenFingerprint(admin.GetAccessToken())), []byte(legacyRef)) == 1
+}
 
 // MCP secrets are encrypted by the service and never serialized to management APIs.
 type MCPServer struct {

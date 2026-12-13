@@ -351,6 +351,12 @@ func TestModelCredentialProvisioningWithDedicatedAccessToken(t *testing.T) {
 	assert.Equal(t, "AUTH_UNAUTHORIZED", result.Code)
 
 	t.Run("existing service credential survives the dashboard transition", func(t *testing.T) {
+		t.Setenv("MCP_ENABLED", "true")
+		const authorize = "/api/integrations/mcp/connections/abcd1234/authorize"
+		// Even while ordinary legacy dashboard tokens still work, only the
+		// pinned provisioning credential may initiate a browser redirect.
+		denied := request(t, http.MethodPost, authorize, legacy, "", identity, http.StatusForbidden)
+		assert.Equal(t, "ACCESS_TOKEN_SCOPE_DENIED", denied.Code)
 		deadline := model.LegacyAccessTokenRetireAt()
 		option := model.DB.Model(&model.Option{}).Where(&model.Option{Key: "LegacyAccessTokenRetireAt"})
 		t.Cleanup(func() {
@@ -380,6 +386,8 @@ func TestModelCredentialProvisioningWithDedicatedAccessToken(t *testing.T) {
 
 		t.Setenv(legacyFingerprintEnv, "")
 		unpinned := request(t, http.MethodPost, provisioningPath, legacy, "", identity, http.StatusUnauthorized)
+		assert.Equal(t, "ACCESS_TOKEN_LEGACY_RETIRED", unpinned.Code)
+		unpinned = request(t, http.MethodPost, authorize, legacy, "", identity, http.StatusUnauthorized)
 		assert.Equal(t, "ACCESS_TOKEN_LEGACY_RETIRED", unpinned.Code)
 		t.Setenv(legacyFingerprintEnv, model.AccessTokenFingerprint(legacy))
 

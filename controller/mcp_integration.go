@@ -63,7 +63,7 @@ func RequireMCPAuthorization(c *gin.Context) {
 		c.Abort()
 		return
 	}
-	// Limit by the connection owner. Restore the PAT actor for access auditing.
+	// Limit by the connection owner. Restore the admin actor for access auditing.
 	c.Set("mcp_authorization", req)
 	c.Set("mcp_app_id", mcpsvc.IntegrationApp)
 	c.Set("id", req.Identity.UserID)

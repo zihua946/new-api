@@ -2679,6 +2679,62 @@ func (p *partnerFixture) consent(ticket, action string, status int) *httptest.Re
 	return p.request("POST", consentPath, p.session, fmt.Sprintf(`{"ticket":%q,"action":%q}`, ticket, action), status)
 }
 
+const legacyAdminPin = "MODEL_CREDENTIALS_LEGACY_TOKEN_SHA256"
+
+func (p *partnerFixture) useLegacyAdmin() {
+	p.t.Helper()
+	p.admin = "legacy-engine-integration-root"
+	require.NoError(p.t, model.DB.Model(&model.User{}).Where("id = ?", p.rootID).Update("access_token", p.admin).Error)
+	p.t.Setenv(legacyAdminPin, model.AccessTokenFingerprint(p.admin))
+}
+
+func TestMCPPartnerLegacyModelCredential(t *testing.T) {
+	p := partner(t)
+	p.useLegacyAdmin()
+	router.SetApiRouter(p.engine)
+	server := addServer(t, "https://shared.example/mcp", "none")
+	authorize := partnerBase + "/connections/" + server.ID + "/authorize"
+	const provisioningPath = "/api/integrations/model-credentials"
+	const identity = `{"provider_id":1,"issuer":"https://login.example","subject":"external-alice"}`
+	// A legacy backend can keep resolving the same model key across consent.
+	before := p.request("POST", provisioningPath, p.admin, identity, 200)
+	ticket := p.ticket(server.ID)
+	p.consent(ticket, "preview", 200)
+	confirmed := p.consent(ticket, "confirm", 200)
+	assert.Contains(t, confirmed.Body.String(), "https://partner.example/mcp?result=success")
+	p.consent(ticket, "confirm", 400)
+	after := p.request("POST", provisioningPath, p.admin, identity, 200)
+	for _, response := range []*httptest.ResponseRecorder{before, after} {
+		var credential struct{ Data struct{ Key string } }
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &credential))
+		require.True(t, credential.Data.Key == p.key, "model key changed during consent")
+	}
+	var audits []model.AuditLog
+	require.NoError(t, model.LOG_DB.Where("category = ? AND token_ref = ?", model.AuditCategoryAccessToken, model.AccessTokenFingerprint(p.admin)).Find(&audits).Error)
+	require.NotEmpty(t, audits)
+	logged, err := common.Marshal(audits)
+	require.NoError(t, err)
+	assert.NotContains(t, string(logged), p.admin)
+	assert.NotContains(t, string(logged), ticket)
+
+	ticket = p.ticket(server.ID)
+	t.Setenv(legacyAdminPin, "")
+	p.consent(ticket, "confirm", 400)
+	p.request("POST", authorize, p.admin, partnerAuthorization, 401)
+	t.Setenv(legacyAdminPin, model.AccessTokenFingerprint(p.admin))
+	p.request("POST", authorize, strings.ToUpper(p.admin), partnerAuthorization, 401)
+	root := model.DB.Model(&model.User{}).Where("id = ?", p.rootID)
+	ticket = p.ticket(server.ID)
+	require.NoError(t, root.Update("role", common.RoleAdminUser).Error)
+	p.request("POST", authorize, p.admin, partnerAuthorization, 403)
+	p.consent(ticket, "confirm", 400)
+	require.NoError(t, root.Update("role", common.RoleRootUser).Error)
+	ticket = p.ticket(server.ID)
+	require.NoError(t, root.Update("access_token", strings.ToUpper(p.admin)).Error)
+	p.consent(ticket, "confirm", 400)
+	p.request("POST", authorize, p.admin, partnerAuthorization, 401)
+}
+
 func TestMCPPartnerRoundTrip(t *testing.T) {
 	p := partner(t)
 	shared := addServer(t, "https://shared.example/mcp", "none")
@@ -2760,10 +2816,14 @@ func TestMCPPartnerOAuthFailureReturns(t *testing.T) {
 		{"access_denied", "https://partner.example/mcp?result=cancelled"},
 		{"server_error", "https://partner.example/mcp?result=failed"},
 		{"revoked", "https://gateway.example/mcp-marketplace?tab=mine&oauth=failed"},
+		{"legacy_revoked", "https://gateway.example/mcp-marketplace?tab=mine&oauth=failed"},
 	} {
 		t.Run(test.issue, func(t *testing.T) {
 			client := *p
 			client.t = t
+			if test.issue == "legacy_revoked" {
+				client.useLegacyAdmin()
+			}
 			started := client.consent(client.ticket(server.ID), "confirm", 200)
 			var response struct{ Data mcp.ConnectResult }
 			require.NoError(t, common.Unmarshal(started.Body.Bytes(), &response))
@@ -2771,10 +2831,15 @@ func TestMCPPartnerOAuthFailureReturns(t *testing.T) {
 			require.NoError(t, err)
 			query := target.Query()
 			params := url.Values{"state": {query.Get("state")}, "iss": {up.URL}}
-			if test.issue == "revoked" {
+			switch test.issue {
+			case "revoked":
 				require.NoError(t, model.DB.Where("user_id = ?", p.rootID).Delete(&model.UserAccessToken{}).Error)
 				params.Set("code", "test-code")
-			} else {
+			case "legacy_revoked":
+				_, err := model.RevokeUserAccessToken(p.rootID)
+				require.NoError(t, err)
+				params.Set("code", "test-code")
+			default:
 				params.Set("error", test.issue)
 			}
 			req := httptest.NewRequest("GET", query.Get("redirect_uri")+"?"+params.Encode(), nil)
@@ -2847,7 +2912,7 @@ func TestMCPPartnerBindingAndIssuer(t *testing.T) {
 	p := partner(t)
 	server := addServer(t, "https://shared.example/mcp", "none")
 	ticket := p.ticket(server.ID)
-	// The dedicated PAT is required for the redirect. The user key remains
+	// A trusted admin credential is required for the redirect. The user key remains
 	// sufficient for management even if the PAT is subsequently revoked.
 	authorize := partnerBase + "/connections/" + server.ID + "/authorize"
 	session, err := service.CreateLoginSession(p.rootID, "password", "127.0.0.1", "test")

@@ -12,7 +12,16 @@ import (
 
 type accessTokenRuleKind int
 
-const modelCredentialAccessTokenRoute = "POST /api/integrations/model-credentials"
+const (
+	modelCredentialAccessTokenRoute  = "POST /api/integrations/model-credentials"
+	mcpAuthorizationAccessTokenRoute = "POST /api/integrations/mcp/connections/:id/authorize"
+)
+
+// Keep the legacy exception limited to these two backend requests, independent
+// of any future routes that might accept the same scoped PAT.
+func acceptsPinnedModelCredential(route string) bool {
+	return route == modelCredentialAccessTokenRoute || route == mcpAuthorizationAccessTokenRoute
+}
 
 const (
 	// accessTokenRuleScope requires the token to carry scope.
@@ -368,8 +377,8 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/billing-unit-invitations/:invitation_id/:action":  accessTokenScopeRule("wallet:write"),
 
 	// Only provisioning and starting user-confirmed MCP authorization share this grant.
-	modelCredentialAccessTokenRoute:                        accessTokenScopeRule(service.ModelCredentialAccessTokenScope),
-	"POST /api/integrations/mcp/connections/:id/authorize": accessTokenScopeRule(service.ModelCredentialAccessTokenScope),
+	modelCredentialAccessTokenRoute:  accessTokenScopeRule(service.ModelCredentialAccessTokenScope),
+	mcpAuthorizationAccessTokenRoute: accessTokenScopeRule(service.ModelCredentialAccessTokenScope),
 
 	// router/relay-router.go
 	"POST /pg/chat/completions": accessTokenSessionRule,

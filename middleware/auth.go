@@ -257,7 +257,7 @@ func lookupAccessToken(c *gin.Context, raw string) *accessTokenLookup {
 	if !strings.HasPrefix(raw, model.AccessTokenPrefix) {
 		lookup.legacy = true
 		var legacyUser *model.User
-		if c.Request.Method+" "+c.FullPath() == modelCredentialAccessTokenRoute {
+		if acceptsPinnedModelCredential(c.Request.Method + " " + c.FullPath()) {
 			legacyUser, lookup.legacyModelCredential, lookup.err = model.ValidateModelCredentialLegacyAccessToken(raw)
 		} else {
 			legacyUser, lookup.err = model.ValidateAccessToken(raw)
@@ -304,7 +304,7 @@ func enforceAccessTokenRoute(c *gin.Context, lookup *accessTokenLookup, abort bo
 	switch {
 	case declared && rule.kind == accessTokenRuleSession:
 		code, reason, message = "AUTH_SESSION_REQUIRED", "session_required", common.NewMessage(accessTokenSessionRequiredMsg)
-	case lookup.legacy && (key != modelCredentialAccessTokenRoute || lookup.legacyModelCredential):
+	case lookup.legacy && (!acceptsPinnedModelCredential(key) || lookup.legacyModelCredential):
 		if abort && lookup.legacyModelCredential {
 			setAccessTokenAuditParam(c, "legacy_model_credential", true)
 		}
