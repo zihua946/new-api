@@ -2239,7 +2239,7 @@ func TestMCPAnonymousHandshakeChallengesEnterOAuth(t *testing.T) {
 		status int
 		check  bool
 	}{
-		{"gateway unauthorized", 401, false}, {"gateway insufficient scope", 403, false}, {"connection check", 401, true},
+		{"gateway unauthorized", 401, false}, {"gateway insufficient scope", 403, false}, {"connection check", 401, true}, {"check insufficient scope", 403, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			user, identity := fixture(t)
@@ -2250,6 +2250,7 @@ func TestMCPAnonymousHandshakeChallengesEnterOAuth(t *testing.T) {
 			initial, err := mcp.StartConnection(context.Background(), server.ID, identity.AuthSessionIdentity)
 			require.NoError(t, err)
 			assert.Empty(t, initial.URL)
+			other := addConnection(t, user.Id+100, server)
 			engine, key := gateway(t, user.Id)
 			if tc.check {
 				require.Error(t, mcp.CheckConnection(context.Background(), server.ID, identity.AuthSessionIdentity))
@@ -2264,12 +2265,18 @@ func TestMCPAnonymousHandshakeChallengesEnterOAuth(t *testing.T) {
 			require.NoError(t, err)
 			assert.False(t, row.Enabled)
 			assert.Equal(t, "oauth", row.AuthStatus)
+			unchanged, err := model.GetMCPConnection(other.UserID, server.ID)
+			require.NoError(t, err)
+			assert.Equal(t, other, unchanged)
 			flow := start(t, server, identity, up)
 			require.NotEmpty(t, flow.URL)
 			authorize, err := url.Parse(flow.URL)
 			require.NoError(t, err)
 			assert.Equal(t, "tools:read", authorize.Query().Get("scope"))
 			complete(t, server, flow, up)
+			row, err = model.GetMCPConnection(user.Id, server.ID)
+			require.NoError(t, err)
+			assert.Empty(t, row.ChallengeCipher)
 			assert.Equal(t, http.StatusOK, invoke(engine, server.ID, key, "tools/call", "").Code)
 			assert.EqualValues(t, 2, up.ToolRequests.Load())
 		})

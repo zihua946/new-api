@@ -74,15 +74,10 @@ func StartConnection(ctx context.Context, serverID string, identity model.AuthSe
 		}
 	}()
 	var challenge *oauthChallenge
-	if membership.ServerRevision == server.Revision && (server.AuthMode == "auto" || server.AuthMode == "oauth") {
-		if membership.ChallengeCipher != "" {
-			challenge = &oauthChallenge{}
-			if err = open(membership.ChallengeCipher, "challenge:"+membership.ID, challenge); err != nil {
-				return nil, err
-			}
-		} else if membership.AuthStatus == "oauth" && membership.GrantCipher == "" {
-			// Also honor authorization requirements recorded before challenge storage.
-			challenge = &oauthChallenge{}
+	if membership.ServerRevision == server.Revision && membership.ChallengeCipher != "" && (server.AuthMode == "auto" || server.AuthMode == "oauth") {
+		challenge = &oauthChallenge{}
+		if err = open(membership.ChallengeCipher, "challenge:"+membership.ID, challenge); err != nil {
+			return nil, err
 		}
 	}
 	// Resume an unchanged saved grant before discovery or client management.
