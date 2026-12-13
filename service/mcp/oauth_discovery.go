@@ -13,6 +13,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/google/uuid"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -99,7 +100,50 @@ func bearerParameters(values []string) map[string]string {
 	return params
 }
 
-func discover(ctx context.Context, server *model.MCPServer) (*discovery, bool, error) {
+// Runtime challenges are kept per connection, not in the shared server config.
+type oauthChallenge struct {
+	Metadata string
+	Scope    string
+}
+
+func authorizationChallenge(status int, headers http.Header) *oauthChallenge {
+	if status != http.StatusUnauthorized && status != http.StatusForbidden {
+		return nil
+	}
+	values := headers.Values("WWW-Authenticate")
+	size := 0
+	for _, value := range values {
+		size += len(value)
+	}
+	if size > 16384 {
+		return nil
+	}
+	params := bearerParameters(values)
+	// A generic 403 may be a business permission denial, not an OAuth challenge.
+	if status == http.StatusForbidden && params["error"] != "insufficient_scope" {
+		return nil
+	}
+	if len(params["resource_metadata"]) > 4096 || len(params["scope"]) > 8192 || strings.ContainsAny(params["scope"], "\r\n\t") {
+		return nil
+	}
+	return &oauthChallenge{Metadata: params["resource_metadata"], Scope: params["scope"]}
+}
+
+func recordAuthorizationChallenge(row *model.MCPUserConnection, challenge *oauthChallenge) error {
+	encrypted, err := seal(challenge, "challenge:"+row.ID)
+	if err != nil {
+		return err
+	}
+	// The guarded update cannot overwrite a pause, reset, removal, newer grant,
+	// or server configuration change that happened while the request was in flight.
+	return model.UpdateMCPConnection(row, map[string]any{
+		"enabled": false, "auth_status": "oauth", "challenge_cipher": encrypted,
+		"grant_cipher": "", "revision": uuid.NewString(), "refresh_claim": "", "refresh_until": 0,
+		"checked_at": time.Now().Unix(), "check_error": "MCP connection check failed.",
+	})
+}
+
+func discover(ctx context.Context, server *model.MCPServer, challenge *oauthChallenge) (*discovery, bool, error) {
 	u, err := endpoint(server.URL)
 	if err != nil {
 		return nil, false, err
@@ -139,10 +183,14 @@ func discover(ctx context.Context, server *model.MCPServer) (*discovery, bool, e
 			}
 		}
 	}
-	if probeErr == nil && server.AuthMode == "auto" {
+	if probeErr == nil && server.AuthMode == "auto" && challenge == nil {
 		return nil, false, nil
 	}
 	params := bearerParameters(responseHeaders.Values("WWW-Authenticate"))
+	if challenge != nil {
+		// A successful anonymous handshake must not erase a tool's challenge.
+		params = map[string]string{"resource_metadata": challenge.Metadata, "scope": challenge.Scope}
+	}
 	// A 400 from a legacy server does not prove that it is public. Only a
 	// successful probe, or an explicitly selected mode, may enable without OAuth.
 	origin := u.Scheme + "://" + u.Host

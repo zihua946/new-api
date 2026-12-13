@@ -55,6 +55,12 @@ func CheckConnection(ctx context.Context, serverID string, identity model.AuthSe
 			updates["check_error"] = "MCP connection check failed."
 			var failure *Failure
 			if errors.As(err, &failure) && (failure.Status == 401 || failure.Status == 403) {
+				if failure.challenge != nil && (server.AuthMode == "auto" || server.AuthMode == "oauth") {
+					if saveErr := recordAuthorizationChallenge(row, failure.challenge); saveErr != nil {
+						err = saveErr
+					}
+					return
+				}
 				updates["enabled"], updates["auth_status"] = false, "oauth"
 				updates["grant_cipher"], updates["revision"] = "", uuid.NewString()
 				updates["refresh_claim"], updates["refresh_until"] = "", 0
@@ -181,7 +187,7 @@ func probeCall(ctx context.Context, client *http.Client, target string, headers 
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return response.Header, nil, fail(response.StatusCode, "MCP connection check failed.")
+		return response.Header, nil, &Failure{Status: response.StatusCode, Message: "MCP connection check failed.", challenge: authorizationChallenge(response.StatusCode, response.Header)}
 	}
 	if headers.Get("Mcp-Method") == "notifications/initialized" && response.StatusCode == http.StatusAccepted {
 		return response.Header, nil, nil

@@ -125,7 +125,7 @@ func MigrateServerAddresses() error {
 			}
 			if err := tx.Model(&model.MCPUserConnection{}).Where("server_id = ? AND (grant_cipher <> ? OR auth_status = ?)", oldID, "", "oauth").
 				Updates(map[string]any{"enabled": false, "grant_cipher": "", "revision": uuid.NewString(),
-					"auth_status": "oauth", "checked_at": 0, "check_error": "", "refresh_claim": "", "refresh_until": 0}).Error; err != nil {
+					"auth_status": "oauth", "challenge_cipher": "", "checked_at": 0, "check_error": "", "refresh_claim": "", "refresh_until": 0}).Error; err != nil {
 				return err
 			}
 			if err := tx.Model(&model.MCPUserConnection{}).Where("server_id = ?", oldID).Update("server_id", server.ID).Error; err != nil {

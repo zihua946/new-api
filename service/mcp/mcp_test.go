@@ -180,6 +180,10 @@ func mockUpstream(t *testing.T) *upstream {
 			w.Header().Set("Set-Cookie", "upstream-secret=never-forward")
 			fmt.Fprint(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[]}}\n\n")
 		case "/.well-known/oauth-protected-resource/mcp", "/protected-tools":
+			if up.AnonymousHandshake && r.URL.Path != "/protected-tools" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
 			writeJSON(t, w, map[string]any{"resource": up.Resource, "authorization_servers": []string{up.URL}, "scopes_supported": []string{"user"}})
 		case "/.well-known/oauth-authorization-server":
 			writeJSON(t, w, map[string]any{"issuer": up.URL, "authorization_endpoint": up.URL + "/authorize", "token_endpoint": up.URL + "/token",
@@ -2043,7 +2047,7 @@ func TestMCPOwnershipMigrationPreservesExistingCatalogAndMembership(t *testing.T
 	for _, column := range []string{"owner_user_id", "description"} {
 		require.NoError(t, model.DB.Migrator().DropColumn(&model.MCPServer{}, column))
 	}
-	for _, column := range []string{"auth_status", "checked_at", "check_error"} {
+	for _, column := range []string{"auth_status", "checked_at", "check_error", "challenge_cipher"} {
 		require.NoError(t, model.DB.Migrator().DropColumn(&model.MCPUserConnection{}, column))
 	}
 	for range 2 {
@@ -2268,6 +2272,116 @@ func TestMCPAnonymousHandshakeChallengesEnterOAuth(t *testing.T) {
 			complete(t, server, flow, up)
 			assert.Equal(t, http.StatusOK, invoke(engine, server.ID, key, "tools/call", "").Code)
 			assert.EqualValues(t, 2, up.ToolRequests.Load())
+		})
+	}
+}
+
+func TestMCPRuntimeChallengePreservesExplicitModesAndBusinessDenials(t *testing.T) {
+	for _, tc := range []struct {
+		mode      string
+		status    int
+		challenge string
+	}{
+		{"none", 401, `Bearer scope="tools:read"`},
+		{"headers", 401, `Bearer scope="tools:read"`},
+		{"auto", 403, `Basic realm="business"`},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			user, identity := fixture(t)
+			up := mockUpstream(t)
+			up.AnonymousHandshake, up.ToolAuthStatus, up.ToolChallenge = true, tc.status, tc.challenge
+			server := addServer(t, up.Resource, tc.mode)
+			_, err := mcp.StartConnection(context.Background(), server.ID, identity.AuthSessionIdentity)
+			require.NoError(t, err)
+			before, err := model.GetMCPConnection(user.Id, server.ID)
+			require.NoError(t, err)
+			engine, key := gateway(t, user.Id)
+			assert.Equal(t, http.StatusForbidden, invoke(engine, server.ID, key, "tools/call", "").Code)
+			after, err := model.GetMCPConnection(user.Id, server.ID)
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
+		})
+	}
+}
+
+func TestMCPLateAuthorizationChallengeCannotOverwriteConnectionChanges(t *testing.T) {
+	for _, change := range []string{"pause", "reset", "remove", "configuration"} {
+		t.Run(change, func(t *testing.T) {
+			user, identity := fixture(t)
+			up := mockUpstream(t)
+			up.AnonymousHandshake, up.ToolAuthStatus = true, 401
+			up.ToolChallenge = `Bearer scope="tools:read"`
+			server := addServer(t, up.Resource, "auto")
+			_, err := mcp.StartConnection(context.Background(), server.ID, identity.AuthSessionIdentity)
+			require.NoError(t, err)
+			engine, key := gateway(t, user.Id)
+			up.probeStarted, up.probeContinue = make(chan struct{}), make(chan struct{})
+			done := make(chan *httptest.ResponseRecorder, 1)
+			go func() { done <- invoke(engine, server.ID, key, "tools/call", "") }()
+			<-up.probeStarted
+			switch change {
+			case "pause":
+				err = model.PauseMCPConnection(user.Id, server.ID)
+			case "reset":
+				err = model.DisconnectMCPConnection(user.Id, server.ID)
+			case "remove":
+				err = model.RemoveMCPConnection(user.Id, server.ID)
+			case "configuration":
+				previous := server.Revision
+				server.Revision = uuid.NewString()
+				err = model.UpdateMCPServer(server, previous)
+			}
+			before, loadErr := model.GetMCPConnection(user.Id, server.ID)
+			close(up.probeContinue)
+			response := <-done
+			require.NoError(t, err)
+			assert.NotEqual(t, http.StatusOK, response.Code)
+			after, afterErr := model.GetMCPConnection(user.Id, server.ID)
+			if change == "remove" {
+				require.ErrorIs(t, afterErr, gorm.ErrRecordNotFound)
+			} else {
+				require.NoError(t, loadErr)
+				require.NoError(t, afterErr)
+				assert.Equal(t, before, after)
+			}
+		})
+	}
+}
+
+func TestMCPAuthorizationChallengeIsClearedOrBoundToConfiguration(t *testing.T) {
+	for _, change := range []string{"reset", "configuration", "blocked metadata"} {
+		t.Run(change, func(t *testing.T) {
+			user, identity := fixture(t)
+			up := mockUpstream(t)
+			up.AnonymousHandshake, up.ToolAuthStatus = true, 401
+			up.ToolChallenge = `Bearer resource_metadata="http://localhost/private", scope="tools:read"`
+			server := addServer(t, up.Resource, "auto")
+			_, err := mcp.StartConnection(context.Background(), server.ID, identity.AuthSessionIdentity)
+			require.NoError(t, err)
+			engine, key := gateway(t, user.Id)
+			assert.Equal(t, http.StatusForbidden, invoke(engine, server.ID, key, "tools/call", "").Code)
+			row, err := model.GetMCPConnection(user.Id, server.ID)
+			require.NoError(t, err)
+			assert.NotEmpty(t, row.ChallengeCipher)
+			assert.NotContains(t, row.ChallengeCipher, "localhost")
+			if change == "reset" {
+				require.NoError(t, model.DisconnectMCPConnection(user.Id, server.ID))
+			} else if change == "configuration" {
+				previous := server.Revision
+				server.Revision = uuid.NewString()
+				require.NoError(t, model.UpdateMCPServer(server, previous))
+			}
+			flow, err := mcp.StartConnection(context.Background(), server.ID, identity.AuthSessionIdentity)
+			if change == "blocked metadata" {
+				require.Error(t, err)
+				assert.Zero(t, up.Registration.Load())
+			} else {
+				require.NoError(t, err)
+				assert.Empty(t, flow.URL)
+				row, err = model.GetMCPConnection(user.Id, server.ID)
+				require.NoError(t, err)
+				assert.Empty(t, row.ChallengeCipher)
+			}
 		})
 	}
 }

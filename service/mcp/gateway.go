@@ -180,6 +180,13 @@ func Gateway(c *gin.Context) {
 			// Upstream OAuth belongs to the gateway, not the API-key caller.
 			if response.StatusCode == 401 || response.StatusCode == 403 {
 				response.Body.Close()
+				if server.AuthMode == "auto" || server.AuthMode == "oauth" {
+					if challenge := authorizationChallenge(response.StatusCode, response.Header); challenge != nil {
+						if err := recordAuthorizationChallenge(row, challenge); err != nil {
+							return err
+						}
+					}
+				}
 				return fail(403, "Authorize this MCP server again.")
 			}
 			if response.StatusCode >= 300 && response.StatusCode < 400 {

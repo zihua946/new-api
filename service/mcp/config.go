@@ -20,6 +20,7 @@ type Failure struct {
 	Status     int
 	Message    string
 	oauthError string
+	challenge  *oauthChallenge
 }
 
 func (e *Failure) Error() string            { return e.Message }

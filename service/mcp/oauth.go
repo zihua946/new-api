@@ -73,9 +73,21 @@ func StartConnection(ctx context.Context, serverID string, identity model.AuthSe
 			_ = model.UpdateMCPConnection(membership, map[string]any{"checked_at": time.Now().Unix(), "check_error": "MCP connection check failed."})
 		}
 	}()
+	var challenge *oauthChallenge
+	if membership.ServerRevision == server.Revision && (server.AuthMode == "auto" || server.AuthMode == "oauth") {
+		if membership.ChallengeCipher != "" {
+			challenge = &oauthChallenge{}
+			if err = open(membership.ChallengeCipher, "challenge:"+membership.ID, challenge); err != nil {
+				return nil, err
+			}
+		} else if membership.AuthStatus == "oauth" && membership.GrantCipher == "" {
+			// Also honor authorization requirements recorded before challenge storage.
+			challenge = &oauthChallenge{}
+		}
+	}
 	// Resume an unchanged saved grant before discovery or client management.
 	// Token refresh remains in connectionToken, shared by checks and gateway calls.
-	if membership.ServerRevision == server.Revision && membership.GrantCipher != "" {
+	if challenge == nil && membership.ServerRevision == server.Revision && membership.GrantCipher != "" {
 		var grant OAuthGrant
 		if open(membership.GrantCipher, "grant:"+membership.ID, &grant) == nil && grant.AccessToken != "" &&
 			(grant.ExpiresAt == 0 || grant.ExpiresAt > time.Now().Add(30*time.Second).Unix() || grant.RefreshToken != "") {
@@ -89,7 +101,7 @@ func StartConnection(ctx context.Context, serverID string, identity model.AuthSe
 	var meta *discovery
 	oauthRequired := server.AuthMode == "oauth"
 	if server.AuthMode == "auto" || oauthRequired {
-		meta, oauthRequired, err = discover(ctx, server)
+		meta, oauthRequired, err = discover(ctx, server, challenge)
 		if err != nil {
 			return nil, err
 		}
@@ -117,7 +129,11 @@ func StartConnection(ctx context.Context, serverID string, identity model.AuthSe
 	row := current
 	row.ServerRevision = server.Revision
 	revision := uuid.NewString()
-	if err = model.UpdateMCPConnection(row, map[string]any{"server_revision": server.Revision, "revision": revision, "enabled": false, "grant_cipher": "", "refresh_claim": "", "refresh_until": 0, "auth_status": "oauth", "checked_at": 0, "check_error": ""}); err != nil {
+	challengeCipher := ""
+	if challenge != nil {
+		challengeCipher = membership.ChallengeCipher
+	}
+	if err = model.UpdateMCPConnection(row, map[string]any{"server_revision": server.Revision, "revision": revision, "enabled": false, "grant_cipher": "", "refresh_claim": "", "refresh_until": 0, "auth_status": "oauth", "challenge_cipher": challengeCipher, "checked_at": 0, "check_error": ""}); err != nil {
 		return nil, err
 	}
 	row.Revision = revision
@@ -207,7 +223,7 @@ func CompleteConnection(ctx context.Context, serverID, state, cookie, code, issu
 	if err != nil {
 		return stored.UserId, err
 	}
-	err = model.UpdateMCPConnection(current, map[string]any{"enabled": true, "grant_cipher": encrypted, "auth_status": "oauth", "checked_at": 0, "check_error": ""})
+	err = model.UpdateMCPConnection(current, map[string]any{"enabled": true, "grant_cipher": encrypted, "challenge_cipher": "", "auth_status": "oauth", "checked_at": 0, "check_error": ""})
 	return stored.UserId, err
 }
 
