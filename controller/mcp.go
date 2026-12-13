@@ -332,11 +332,19 @@ func mcpAudit(c *gin.Context, userID int, action string, success bool) {
 			role = user.Role
 		}
 	}
-	fields := model.AuditFields{"server_id": c.Param("id")}
+	serverID := c.Param("id")
+	if serverID == "" {
+		serverID = c.GetString("mcp_server_id")
+	}
+	fields := model.AuditFields{"server_id": serverID}
+	method := "session"
+	if strings.HasPrefix(c.FullPath(), "/api/integrations/mcp/") {
+		method = "mcp_integration"
+	}
 	if app := c.GetString("mcp_app_id"); app != "" {
 		fields["app_id"] = app
 	}
-	model.RecordAuditLog(c, model.AuditLog{UserId: userID, ActorRole: role, Category: model.AuditCategorySecurity,
+	model.RecordAuditLog(c, model.AuditLog{UserId: userID, ActorRole: role, AuthMethod: method, Category: model.AuditCategorySecurity,
 		Action: action, Success: success, Content: action,
 		Other: model.AuditOther{Op: &model.AuditOperation{Action: action, Params: fields}}})
 }

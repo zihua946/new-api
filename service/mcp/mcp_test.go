@@ -2629,9 +2629,15 @@ func partner(t *testing.T) *partnerFixture {
 	return p
 }
 
-func (p *partnerFixture) exchange(id, secret string, status int) string {
+func (p *partnerFixture) exchange(id, secret string, status int, scopes ...string) string {
 	p.t.Helper()
-	req := httptest.NewRequest("POST", partnerBase+"/token", strings.NewReader(fmt.Sprintf(`{"api_key":%q}`, p.key)))
+	input := map[string]any{"api_key": p.key}
+	if scopes != nil {
+		input["scopes"] = scopes
+	}
+	body, err := common.Marshal(input)
+	require.NoError(p.t, err)
+	req := httptest.NewRequest("POST", partnerBase+"/token", strings.NewReader(string(body)))
 	req.SetBasicAuth(id, secret)
 	w := httptest.NewRecorder()
 	p.engine.ServeHTTP(w, req)
@@ -2757,10 +2763,61 @@ func TestMCPPartnerRoundTrip(t *testing.T) {
 	assert.Contains(t, denied.Body.String(), "MCP_AUTHORIZATION_REQUIRED")
 }
 
+func TestMCPPartnerOAuthFailureReturns(t *testing.T) {
+	p := partner(t)
+	up := mockUpstream(t)
+	server := addServer(t, up.Resource, "oauth")
+	for _, test := range []struct {
+		issue    string
+		expected string
+	}{
+		{"access_denied", "https://partner.example/done?result=cancelled"},
+		{"server_error", "https://partner.example/done?result=failed"},
+		{"revoked", "https://gateway.example/mcp-marketplace?tab=mine&oauth=failed"},
+	} {
+		t.Run(test.issue, func(t *testing.T) {
+			client := *p
+			client.t = t
+			started := client.consent(client.ticket(server.ID), "confirm", 200)
+			var response struct{ Data mcp.ConnectResult }
+			require.NoError(t, common.Unmarshal(started.Body.Bytes(), &response))
+			target, err := url.Parse(response.Data.URL)
+			require.NoError(t, err)
+			query := target.Query()
+			params := url.Values{"state": {query.Get("state")}, "iss": {up.URL}}
+			if test.issue == "revoked" {
+				t.Setenv("MCP_INTEGRATION_APPS", "{}")
+				params.Set("code", "test-code")
+			} else {
+				params.Set("error", test.issue)
+			}
+			req := httptest.NewRequest("GET", query.Get("redirect_uri")+"?"+params.Encode(), nil)
+			cookies := started.Result().Cookies()
+			require.Len(t, cookies, 1)
+			req.AddCookie(cookies[0])
+			w := httptest.NewRecorder()
+			p.engine.ServeHTTP(w, req)
+			require.Equal(t, http.StatusSeeOther, w.Code)
+			assert.True(t, strings.HasPrefix(w.Header().Get("Location"), test.expected))
+			assert.Zero(t, up.Exchanges.Load())
+			row, err := model.GetMCPConnection(p.user.Id, server.ID)
+			require.NoError(t, err)
+			assert.Empty(t, row.GrantCipher)
+			assert.False(t, row.Enabled)
+		})
+	}
+}
+
 func TestMCPPartnerAccessBoundaries(t *testing.T) {
 	p := partner(t)
 	s := addServer(t, "https://shared.example/mcp", "none")
 	p.exchange("app", "bad", 401)
+	p.exchange("viewer", "viewer-"+partnerSecret, 403, "authorize")
+	p.exchange("app", partnerSecret, 403, []string{}...)
+	readOnly := p.exchange("app", partnerSecret, 200, "read")
+	p.request("GET", partnerBase+"/marketplace", readOnly, "", 200)
+	p.request("POST", partnerBase+"/personal", readOnly, "{}", 403)
+	p.request("DELETE", partnerBase+"/connections/"+s.ID, readOnly, "", 403)
 	viewer := p.exchange("viewer", "viewer-"+partnerSecret, 200)
 	p.request("GET", partnerBase+"/marketplace", viewer, "", 200)
 	p.request("POST", partnerBase+"/personal", viewer, "{}", 403)
@@ -2768,11 +2825,12 @@ func TestMCPPartnerAccessBoundaries(t *testing.T) {
 	p.request("GET", partnerBase+"/connections", p.key, "", 401)
 	p.request("GET", partnerBase+"/connections", p.session, "", 401)
 	assert.Equal(t, 401, invoke(p.engine, s.ID, p.access, "tools/list", "").Code)
-	p.request("POST", partnerBase+"/connections/"+s.ID+"/authorize", p.access, `{"return_url":"https://partner.example/done/other"}`, 400)
+	p.request("POST", partnerBase+"/connections/"+s.ID+"/authorize", p.access, `{}`, 400)
+	p.request("POST", partnerBase+"/connections/"+s.ID+"/authorize", p.access, `{"state":"test-state","return_url":"https://partner.example/done/other"}`, 400)
 	foreign := addServer(t, "https://private.example/mcp", "none")
 	require.NoError(t, model.DB.Model(foreign).Update("owner_user_id", p.user.Id+1).Error)
 	p.request("GET", partnerBase+"/connections/"+foreign.ID, p.access, "", 404)
-	p.request("POST", partnerBase+"/connections/"+foreign.ID+"/authorize", p.access, "{}", 404)
+	p.request("POST", partnerBase+"/connections/"+foreign.ID+"/authorize", p.access, `{"state":"test-state"}`, 404)
 	p.request("DELETE", partnerBase+"/connections/"+foreign.ID, p.access, "", 404)
 	for _, tc := range []struct {
 		origin, method string

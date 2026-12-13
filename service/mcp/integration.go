@@ -47,7 +47,17 @@ func integrationApps() map[string]integrationApp {
 			strings.ContainsAny(app.ReturnURL, "#\\") || len(app.Scopes) == 0 {
 			return nil
 		}
-		app.origin = "https://" + u.Host
+		app.origin, err = common.NormalizeOrigin("https://" + u.Host)
+		if err != nil || len(app.Scopes) > 4 {
+			return nil
+		}
+		for _, scope := range app.Scopes {
+			switch scope {
+			case "read", "personal", "authorize", "disconnect":
+			default:
+				return nil
+			}
+		}
 		apps[id] = app
 	}
 	return apps
@@ -69,6 +79,7 @@ type IntegrationIdentity struct {
 	ConfigHash  string
 	UserID      int
 	AuthVersion int64
+	Scopes      []string
 	TokenID     int
 	KeyHash     string
 	ExpiresAt   int64
@@ -80,11 +91,22 @@ func (app integrationApp) fingerprint() string {
 	return hex.EncodeToString(hash[:])
 }
 
-func IssueIntegrationToken(c *gin.Context, appID, secret, apiKey string) (string, *IntegrationIdentity, error) {
+func IssueIntegrationToken(c *gin.Context, appID, secret, apiKey string, scopes []string) (string, *IntegrationIdentity, error) {
 	app, ok := integrationApps()[appID]
 	digest := sha256.Sum256([]byte(secret))
 	if !ok || len(secret) < 32 || subtle.ConstantTimeCompare([]byte(hex.EncodeToString(digest[:])), []byte(app.SecretHash)) != 1 {
 		return "", nil, fail(401, "A valid API key is required.")
+	}
+	if scopes == nil {
+		scopes = app.Scopes
+	}
+	if len(scopes) == 0 || len(scopes) > len(app.Scopes) {
+		return "", nil, fail(403, "API key access is denied.")
+	}
+	for _, scope := range scopes {
+		if !slices.Contains(app.Scopes, scope) {
+			return "", nil, fail(403, "API key access is denied.")
+		}
 	}
 	key, ok := strings.CutPrefix(apiKey, "sk-")
 	if !ok || key == "" || len(key) > 512 {
@@ -95,7 +117,7 @@ func IssueIntegrationToken(c *gin.Context, appID, secret, apiKey string) (string
 		return "", nil, err
 	}
 	identity := &IntegrationIdentity{
-		AppID: appID, ConfigHash: app.fingerprint(), UserID: user.Id, AuthVersion: user.AuthVersion,
+		AppID: appID, Scopes: scopes, ConfigHash: app.fingerprint(), UserID: user.Id, AuthVersion: user.AuthVersion,
 		TokenID: token.Id, KeyHash: model.AccessTokenFingerprint(key), ExpiresAt: time.Now().Add(5 * time.Minute).Unix(),
 	}
 	bearer, err := seal(identity, integrationAudience)
@@ -109,7 +131,7 @@ func (identity IntegrationIdentity) validate(scope string, c *gin.Context) (inte
 	if !ok || identity.ConfigHash != app.fingerprint() {
 		return app, fail(401, "A valid API key is required.")
 	}
-	if !slices.Contains(app.Scopes, scope) || c != nil && c.GetHeader("Origin") != "" && c.GetHeader("Origin") != app.origin {
+	if !slices.Contains(identity.Scopes, scope) || c != nil && c.GetHeader("Origin") != "" && c.GetHeader("Origin") != app.origin {
 		return app, fail(403, "API key access is denied.")
 	}
 	key, err := model.GetTokenByIds(identity.TokenID, identity.UserID)
@@ -153,21 +175,21 @@ func (request *IntegrationRequest) ResultURL(result string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	q := url.Values{"server_id": {request.ServerID}, "result": {result}}
-	if request.State != "" {
-		q.Set("state", request.State)
-	}
+	q := url.Values{"server_id": {request.ServerID}, "result": {result}, "state": {request.State}}
 	return app.ReturnURL + "?" + q.Encode(), nil
 }
 
 func NewIntegrationRequest(identity IntegrationIdentity, id, returnURL, state string) (string, error) {
 	app := integrationApps()[identity.AppID]
-	if returnURL != "" && app.ReturnURL != returnURL || len(state) > 256 || strings.ContainsAny(state, "\r\n\t") {
+	if (returnURL != "" && app.ReturnURL != returnURL) || strings.TrimSpace(state) == "" || len(state) > 256 || strings.ContainsAny(state, "\r\n\t") {
 		return "", fail(400, "Invalid MCP configuration.")
 	}
 	base, err := PublicURL()
 	if err != nil {
 		return "", err
+	}
+	if !strings.HasPrefix(base, "https://") {
+		return "", fail(503, "Configure the MCP public HTTPS origin.")
 	}
 	server, err := model.GetMCPServerForUser(id, identity.UserID)
 	if err != nil || !server.Enabled {

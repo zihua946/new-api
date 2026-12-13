@@ -120,6 +120,12 @@ func startConnection(ctx context.Context, serverID string, identity model.AuthSe
 	if err = service.ValidateStepUpIdentity(identity); err != nil {
 		return nil, err
 	}
+	// Discovery and dynamic registration may outlast an application or key revocation.
+	if integration != nil {
+		if _, err = integration.Identity.validate("authorize", nil); err != nil {
+			return nil, err
+		}
+	}
 	// Discovery may rotate the registered client and invalidate previous grants.
 	// Reject attempts superseded by another connection change.
 	current, loadErr := model.GetMCPConnection(identity.UserID, server.ID)

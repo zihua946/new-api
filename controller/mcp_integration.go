@@ -17,21 +17,22 @@ const integrationIdentityKey = "mcp_integration_identity"
 func MCPIntegrationToken(c *gin.Context) {
 	appID, secret, ok := c.Request.BasicAuth()
 	var input struct {
-		Key string `json:"api_key"`
+		Key    string   `json:"api_key"`
+		Scopes []string `json:"scopes"`
 	}
 	if !ok || c.GetHeader("Origin") != "" || c.GetHeader("Sec-Fetch-Site") != "" || common.DecodeJson(http.MaxBytesReader(c.Writer, c.Request.Body, 4096), &input) != nil {
 		mcpError(c, &mcpsvc.Failure{Status: 401, Message: "A valid API key is required."})
 		return
 	}
-	bearer, identity, err := mcpsvc.IssueIntegrationToken(c, appID, secret, input.Key)
+	bearer, identity, err := mcpsvc.IssueIntegrationToken(c, appID, secret, input.Key, input.Scopes)
 	if err != nil {
-		mcpAudit(c, 0, "mcp.integration.token", false)
 		mcpError(c, err)
+		mcpAudit(c, 0, "mcp.integration.token", false)
 		return
 	}
 	c.Set("mcp_app_id", identity.AppID)
 	mcpAudit(c, identity.UserID, "mcp.integration.token", true)
-	common.ApiSuccess(c, gin.H{"access_token": bearer, "token_type": "Bearer", "expires_at": identity.ExpiresAt})
+	common.ApiSuccess(c, gin.H{"access_token": bearer, "token_type": "Bearer", "expires_at": identity.ExpiresAt, "scopes": identity.Scopes})
 }
 
 func RequireMCPIntegration(scope string) gin.HandlerFunc {
@@ -85,11 +86,12 @@ func MCPIntegrationAuthorize(c *gin.Context) {
 		return
 	}
 	target, err := mcpsvc.NewIntegrationRequest(*identity, c.Param("id"), input.ReturnURL, input.State)
-	mcpAudit(c, identity.UserID, "mcp.integration.request", err == nil)
 	if err != nil {
 		mcpError(c, err)
+		mcpAudit(c, identity.UserID, "mcp.integration.request", false)
 		return
 	}
+	mcpAudit(c, identity.UserID, "mcp.integration.request", true)
 	common.ApiSuccess(c, gin.H{"authorize_url": target})
 }
 
@@ -116,7 +118,7 @@ func MCPIntegrationConsent(c *gin.Context) {
 		return
 	}
 	c.Set("mcp_app_id", view.AppID)
-	c.Params = append(c.Params, gin.Param{Key: "id", Value: view.ServerID})
+	c.Set("mcp_server_id", view.ServerID)
 	outcome := "cancelled"
 	if input.Action == "confirm" {
 		result, connectErr := req.Connect(c.Request.Context(), identity)

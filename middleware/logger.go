@@ -34,11 +34,15 @@ func SetUpLogger(server *gin.Engine) {
 			path := param.Path
 			// OAuth callbacks carry one-time codes and state in the query string.
 			// Redact the log value only; the handler still needs the original query.
-			if strings.Contains(param.Request.URL.Query().Get("redirect"), "mcp_request=") || param.Request.URL.Query().Has("mcp_request") || strings.HasPrefix(path, "/api/oauth/") || strings.HasPrefix(path, "/oauth/") || strings.HasPrefix(path, "/api/mcp/oauth/") {
+			if strings.HasPrefix(path, "/api/oauth/") || strings.HasPrefix(path, "/oauth/") || strings.HasPrefix(path, "/api/mcp/oauth/") {
 				path, _, _ = strings.Cut(path, "?")
 			} else if param.Request.URL.RawQuery != "" {
-				query := param.Request.URL.Query().Encode()
-				path = param.Request.URL.EscapedPath() + relaycommon.SanitizeURLForLog("?"+query)
+				query := param.Request.URL.Query()
+				path = param.Request.URL.EscapedPath()
+				// The marketplace and sign-in redirect can carry a pending consent ticket.
+				if !query.Has("mcp_request") && !strings.Contains(query.Get("redirect"), "mcp_request=") {
+					path += relaycommon.SanitizeURLForLog("?" + query.Encode())
+				}
 			} else {
 				// param.Path keeps the query the request arrived with, including a
 				// credential a handler took out of it, as the Gemini API routes do
