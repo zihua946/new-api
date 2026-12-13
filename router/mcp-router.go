@@ -57,13 +57,16 @@ func SetMCPRouter(engine *gin.Engine) {
 	admin.DELETE("/servers/:id", middleware.RequirePermission(authz.MCPManage), controller.MCPWriteServer)
 	// Separate scoped bearer routes never accept a dashboard session or PAT.
 	integrations := engine.Group("/api/integrations/mcp", gate, middleware.RouteTag("api"), middleware.DisableCache(), middleware.GlobalAPIRateLimit())
-	integrations.POST("/token", middleware.CriticalRateLimit(), controller.MCPIntegrationToken)
-	integrations.Use(cors.New(cors.Config{
-		AllowOriginFunc: mcpsvc.IntegrationOrigin,
-		AllowMethods:    []string{"GET", "POST", "DELETE", "OPTIONS"},
-		AllowHeaders:    []string{"Authorization", "Content-Type"},
-	}))
-	integrations.OPTIONS("/*path", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	// Only the engine backend exchanges credentials and calls management APIs.
+	// A registered return URL is a redirect destination, never a CORS grant.
+	integrations.Use(func(c *gin.Context) {
+		if c.GetHeader("Origin") != "" || c.GetHeader("Sec-Fetch-Site") != "" {
+			c.AbortWithStatus(http.StatusForbidden)
+			return
+		}
+		c.Next()
+	})
+	integrations.POST("/token", controller.MCPIntegrationToken(middleware.CriticalRateLimit()))
 	read := controller.RequireMCPIntegration("read")
 	create := controller.RequireMCPIntegration("personal")
 	writeLimit := middleware.UserCriticalRateLimit("mcp-connect")

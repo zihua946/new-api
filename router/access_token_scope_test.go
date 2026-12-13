@@ -42,7 +42,6 @@ var accessTokenExemptRoutes = []string{
 
 	// Dedicated MCP client credentials and short-lived integration tokens.
 	"POST /api/integrations/mcp/token",
-	"OPTIONS /api/integrations/mcp/*path",
 	"GET /api/integrations/mcp/marketplace",
 	"GET /api/integrations/mcp/connections",
 	"GET /api/integrations/mcp/connections/:id",

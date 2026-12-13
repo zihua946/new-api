@@ -63,15 +63,6 @@ func integrationApps() map[string]integrationApp {
 	return apps
 }
 
-func IntegrationOrigin(origin string) bool {
-	for _, app := range integrationApps() {
-		if origin == app.origin {
-			return true
-		}
-	}
-	return false
-}
-
 // A management token is not a dashboard session or an MCP invocation key.
 // Keep only references and fingerprints so it cannot recover either secret.
 type IntegrationIdentity struct {
@@ -131,7 +122,7 @@ func (identity IntegrationIdentity) validate(scope string, c *gin.Context) (inte
 	if !ok || identity.ConfigHash != app.fingerprint() {
 		return app, fail(401, "A valid API key is required.")
 	}
-	if !slices.Contains(identity.Scopes, scope) || c != nil && c.GetHeader("Origin") != "" && c.GetHeader("Origin") != app.origin {
+	if !slices.Contains(identity.Scopes, scope) {
 		return app, fail(403, "API key access is denied.")
 	}
 	key, err := model.GetTokenByIds(identity.TokenID, identity.UserID)

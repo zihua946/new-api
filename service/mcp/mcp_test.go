@@ -2833,26 +2833,21 @@ func TestMCPPartnerAccessBoundaries(t *testing.T) {
 	p.request("POST", partnerBase+"/connections/"+foreign.ID+"/authorize", p.access, `{"state":"test-state"}`, 404)
 	p.request("DELETE", partnerBase+"/connections/"+foreign.ID, p.access, "", 404)
 	for _, tc := range []struct {
-		origin, method string
-		status         int
+		method, path, header, value string
+		status                      int
 	}{
-		{"https://partner.example", "OPTIONS", 204}, {"https://partner.example", "GET", 200},
-		{"https://viewer.example", "GET", 403}, {"https://unknown.example", "OPTIONS", 403},
+		{"OPTIONS", "/marketplace", "Origin", "https://partner.example", 404},
+		{"GET", "/marketplace", "Origin", "https://partner.example", 403},
+		{"GET", "/connections", "Sec-Fetch-Site", "same-origin", 403},
+		{"POST", "/token", "Origin", "https://partner.example", 403},
 	} {
-		req := httptest.NewRequest(tc.method, partnerBase+"/marketplace", nil)
-		req.Header.Set("Origin", tc.origin)
+		req := httptest.NewRequest(tc.method, partnerBase+tc.path, nil)
+		req.Header.Set(tc.header, tc.value)
 		req.Header.Set("Authorization", "Bearer "+p.access)
-		if tc.method == "OPTIONS" {
-			req.Header.Set("Access-Control-Request-Method", "GET")
-			req.Header.Set("Access-Control-Request-Headers", "authorization")
-		}
 		rec := httptest.NewRecorder()
 		p.engine.ServeHTTP(rec, req)
 		require.Equal(t, tc.status, rec.Code)
-		if tc.status < 300 {
-			assert.Equal(t, tc.origin, rec.Header().Get("Access-Control-Allow-Origin"))
-			assert.Empty(t, rec.Header().Get("Access-Control-Allow-Credentials"))
-		}
+		assert.Empty(t, rec.Header().Get("Access-Control-Allow-Origin"))
 	}
 	ticket := p.ticket(s.ID)
 	require.NoError(t, model.DB.Model(&model.Token{}).Where("user_id = ?", p.user.Id).Update("status", common.TokenStatusDisabled).Error)
