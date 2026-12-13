@@ -91,6 +91,11 @@ func fixture(t *testing.T) (*model.User, *model.AuthFlowAuthorization) {
 }
 
 type upstream struct {
+	AnonymousHandshake    bool
+	LegacyHandshake       bool
+	ToolAuthStatus        int
+	ToolChallenge         string
+	ToolRequests          atomic.Int32
 	URL                   string
 	Resource              string
 	Registration          atomic.Int32
@@ -133,9 +138,32 @@ func mockUpstream(t *testing.T) *upstream {
 				close(up.probeStarted)
 				<-up.probeContinue
 			}
+			if up.AnonymousHandshake {
+				switch r.Header.Get("Mcp-Method") {
+				case "server/discover":
+					if up.LegacyHandshake {
+						writeJSON(t, w, map[string]any{"jsonrpc": "2.0", "id": 1, "error": map[string]any{"code": -32601}})
+						return
+					}
+					fallthrough
+				case "initialize":
+					writeJSON(t, w, map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]any{"protocolVersion": "2025-11-25", "serverInfo": map[string]string{"name": "public-handshake"}, "capabilities": map[string]any{"tools": map[string]any{}}}})
+					return
+				case "notifications/initialized":
+					w.WriteHeader(http.StatusAccepted)
+					return
+				case "tools/call", "tools/list":
+					up.ToolRequests.Add(1)
+				}
+			}
 			if up.RejectAccess.Load() || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer upstream-") {
 				w.Header().Set("WWW-Authenticate", `Basic realm="unused", Bearer realm="mcp", resource_metadata="`+up.URL+`/.well-known/oauth-protected-resource/mcp", scope="user"`)
-				w.WriteHeader(401)
+				status := http.StatusUnauthorized
+				if up.AnonymousHandshake {
+					status = up.ToolAuthStatus
+					w.Header().Set("WWW-Authenticate", up.ToolChallenge)
+				}
+				w.WriteHeader(status)
 				return
 			}
 			up.Calls.Add(1)
@@ -151,7 +179,7 @@ func mockUpstream(t *testing.T) *upstream {
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.Header().Set("Set-Cookie", "upstream-secret=never-forward")
 			fmt.Fprint(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[]}}\n\n")
-		case "/.well-known/oauth-protected-resource/mcp":
+		case "/.well-known/oauth-protected-resource/mcp", "/protected-tools":
 			writeJSON(t, w, map[string]any{"resource": up.Resource, "authorization_servers": []string{up.URL}, "scopes_supported": []string{"user"}})
 		case "/.well-known/oauth-authorization-server":
 			writeJSON(t, w, map[string]any{"issuer": up.URL, "authorization_endpoint": up.URL + "/authorize", "token_endpoint": up.URL + "/token",
@@ -2198,5 +2226,48 @@ func TestMCPSharedHeadersRequireManagePermission(t *testing.T) {
 				assert.NotContains(t, response.Body.String(), "shared-secret")
 			}
 		}
+	}
+}
+
+func TestMCPAnonymousHandshakeChallengesEnterOAuth(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		check  bool
+	}{
+		{"gateway unauthorized", 401, false}, {"gateway insufficient scope", 403, false}, {"connection check", 401, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			user, identity := fixture(t)
+			up := mockUpstream(t)
+			up.AnonymousHandshake, up.LegacyHandshake, up.ToolAuthStatus = true, tc.check, tc.status
+			up.ToolChallenge = `Bearer error="insufficient_scope", resource_metadata="` + up.URL + `/protected-tools", scope="tools:read"`
+			server := addServer(t, up.Resource, "auto")
+			initial, err := mcp.StartConnection(context.Background(), server.ID, identity.AuthSessionIdentity)
+			require.NoError(t, err)
+			assert.Empty(t, initial.URL)
+			engine, key := gateway(t, user.Id)
+			if tc.check {
+				require.Error(t, mcp.CheckConnection(context.Background(), server.ID, identity.AuthSessionIdentity))
+			} else {
+				response := invoke(engine, server.ID, key, "tools/call", "")
+				assert.Equal(t, http.StatusForbidden, response.Code)
+				assert.NotContains(t, response.Body.String(), up.URL)
+				assert.Empty(t, response.Header().Get("WWW-Authenticate"))
+			}
+			assert.EqualValues(t, 1, up.ToolRequests.Load(), "tools must not be replayed automatically")
+			row, err := model.GetMCPConnection(user.Id, server.ID)
+			require.NoError(t, err)
+			assert.False(t, row.Enabled)
+			assert.Equal(t, "oauth", row.AuthStatus)
+			flow := start(t, server, identity, up)
+			require.NotEmpty(t, flow.URL)
+			authorize, err := url.Parse(flow.URL)
+			require.NoError(t, err)
+			assert.Equal(t, "tools:read", authorize.Query().Get("scope"))
+			complete(t, server, flow, up)
+			assert.Equal(t, http.StatusOK, invoke(engine, server.ID, key, "tools/call", "").Code)
+			assert.EqualValues(t, 2, up.ToolRequests.Load())
+		})
 	}
 }
