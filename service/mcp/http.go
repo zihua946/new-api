@@ -5,25 +5,49 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/samber/hot/pkg/base"
+	"github.com/samber/hot/pkg/lru"
+)
+
+type clientPolicy struct {
+	timeout      time.Duration
+	privateHosts string
+}
+
+// Transports pool connections per origin. Bound the number of distinct
+// timeout policies and never share cookies, authorization or session headers.
+var (
+	clientsMu sync.Mutex
+	clients   = lru.NewLRUCacheWithEvictionCallback(16, func(_ base.EvictionReason, _ clientPolicy, client *http.Client) {
+		client.CloseIdleConnections()
+	})
 )
 
 // Validate and dial the same resolved IP. Proxy environment variables and
 // redirects cannot move credentials outside the configured destination.
 func httpClient(timeout time.Duration) *http.Client {
+	key := clientPolicy{timeout: timeout, privateHosts: os.Getenv("MCP_ALLOWED_PRIVATE_HOSTS")}
+	clientsMu.Lock()
+	defer clientsMu.Unlock()
+	if client, ok := clients.Get(key); ok {
+		return client
+	}
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 	transport := &http.Transport{TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: timeout,
-		IdleConnTimeout: 60 * time.Second, MaxIdleConnsPerHost: 4, ForceAttemptHTTP2: true}
+		IdleConnTimeout: 60 * time.Second, MaxIdleConns: 32, MaxIdleConnsPerHost: 4, ForceAttemptHTTP2: true}
 	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(address)
 		if err != nil {
 			return nil, err
 		}
 		number, err := strconv.Atoi(port)
-		policy := &common.SSRFProtection{AllowPrivateIp: privateHost(host)}
+		policy := &common.SSRFProtection{AllowPrivateIp: privateHost(host, key.privateHosts)}
 		if err != nil || policy.ValidateNetworkTarget(host, number) != nil {
 			return nil, fail(502, "MCP network destination is blocked.")
 		}
@@ -45,7 +69,9 @@ func httpClient(timeout time.Duration) *http.Client {
 		}
 		return nil, err
 	}
-	return &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	clients.Set(key, client)
+	return client
 }
 
 func requestJSON(ctx context.Context, method, target string, body io.Reader, headers http.Header, result any) error {
@@ -64,7 +90,6 @@ func requestJSON(ctx context.Context, method, target string, body io.Reader, hea
 	}
 	request.Header.Set("Accept", "application/json")
 	client := httpClient(15 * time.Second)
-	defer client.CloseIdleConnections()
 	response, err := client.Do(request)
 	if err != nil {
 		return fail(502, "MCP authorization endpoint is unavailable.")

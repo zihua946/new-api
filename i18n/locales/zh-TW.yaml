@@ -100,6 +100,7 @@ channel.upstream_update_more_omitted: "（其餘 {{.Count}} 個已省略）"
 channel.notify_scheduled_subject: "渠道「{{.Name}}」(#{{.Id}}) 外掛通知"
 
 # MCP gateway
+mcp.rate_limited: "請求過於頻繁"
 "A valid API key is required.": "需要有效的 API 金鑰。"
 "API key access is denied.": "此 API 金鑰無權存取。"
 "An MCP session is required to resume this stream.": "恢復此串流需要 MCP 工作階段。"

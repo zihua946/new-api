@@ -303,19 +303,21 @@ func exchangeToken(ctx context.Context, grant *OAuthGrant, values url.Values) er
 
 var refreshes singleflight.Group
 
-func connectionToken(ctx context.Context, row *model.MCPUserConnection) (string, error) {
+// The second return value indicates that we entered or waited for a refresh.
+// Callers must revalidate live permissions after that potentially slow step.
+func connectionToken(ctx context.Context, row *model.MCPUserConnection) (string, bool, error) {
 	if row.GrantCipher == "" {
-		return "", nil
+		return "", false, nil
 	}
 	var grant OAuthGrant
 	if err := open(row.GrantCipher, "grant:"+row.ID, &grant); err != nil {
-		return "", err
+		return "", false, err
 	}
 	if grant.AccessToken == "" {
-		return "", fail(403, "Authorize this MCP server again.")
+		return "", false, fail(403, "Authorize this MCP server again.")
 	}
 	if grant.ExpiresAt == 0 || grant.ExpiresAt > time.Now().Add(30*time.Second).Unix() {
-		return grant.AccessToken, nil
+		return grant.AccessToken, false, nil
 	}
 	result, err, _ := refreshes.Do(row.ID+":"+row.Revision, func() (any, error) {
 		current, err := model.GetMCPConnection(row.UserID, row.ServerID)
@@ -370,7 +372,7 @@ func connectionToken(ctx context.Context, row *model.MCPUserConnection) (string,
 		return grant.AccessToken, nil
 	})
 	if err != nil {
-		return "", err
+		return "", true, err
 	}
-	return result.(string), nil
+	return result.(string), true, nil
 }

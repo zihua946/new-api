@@ -276,8 +276,9 @@ func NormalizeServer(input ServerInput, existing *model.MCPServer) (*model.MCPSe
 			return nil, fail(400, "OAuth mode cannot use a shared Authorization header.")
 		}
 	}
+	// Availability and timeout are live operational settings. Only changes to
+	// the upstream identity or credentials invalidate existing user grants.
 	if existing == nil || server.URL != existing.URL || server.AuthMode != existing.AuthMode ||
-		server.Timeout != existing.Timeout || server.Enabled != existing.Enabled ||
 		server.HeadersCipher != existing.HeadersCipher || server.ClientCipher != existing.ClientCipher {
 		server.Revision = uuid.NewString()
 	}

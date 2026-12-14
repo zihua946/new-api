@@ -182,24 +182,8 @@ func MCPConnect(c *gin.Context) {
 			return
 		}
 	}
-	if c.Request.Method == http.MethodPut {
-		var input struct {
-			Enabled *bool `json:"enabled"`
-		}
-		if decodeErr := common.DecodeJson(http.MaxBytesReader(c.Writer, c.Request.Body, mcpsvc.MaxBody), &input); decodeErr != nil || input.Enabled == nil || *input.Enabled {
-			err = &mcpsvc.Failure{Status: 400, Message: "Invalid MCP configuration."}
-		} else {
-			err = model.PauseMCPConnection(identity.UserID, c.Param("id"))
-		}
-		if err != nil {
-			mcpError(c, err)
-			return
-		}
-		common.ApiSuccess(c, nil)
-		return
-	}
-	if c.Request.Method == http.MethodDelete {
-		err = model.DisconnectMCPConnection(c.GetInt("id"), c.Param("id"))
+	if c.Request.Method == http.MethodPut || c.Request.Method == http.MethodDelete {
+		err = changeMCPConnection(c, identity.UserID, c.Param("id"))
 		if err != nil {
 			mcpError(c, err)
 			return
@@ -213,6 +197,20 @@ func MCPConnect(c *gin.Context) {
 		return
 	}
 	sendMCPConnection(c, c.Param("id"), result)
+}
+
+// A switch can pause an existing grant. Enabling still requires the consent flow.
+func changeMCPConnection(c *gin.Context, userID int, serverID string) error {
+	if c.Request.Method == http.MethodDelete {
+		return model.DisconnectMCPConnection(userID, serverID)
+	}
+	var input struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if c.Request.Method != http.MethodPut || common.DecodeJsonBody(http.MaxBytesReader(c.Writer, c.Request.Body, mcpsvc.MaxBody), &input) != nil || input.Enabled == nil || *input.Enabled {
+		return &mcpsvc.Failure{Status: 400, Message: "Invalid MCP configuration."}
+	}
+	return model.PauseMCPConnection(userID, serverID)
 }
 
 func sendMCPConnection(c *gin.Context, serverID string, result *mcpsvc.ConnectResult) {

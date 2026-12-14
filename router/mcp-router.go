@@ -19,7 +19,8 @@ func SetMCPRouter(engine *gin.Engine) {
 		}
 		c.Next()
 	}
-	api := engine.Group("/api/mcp", gate, middleware.RouteTag("api"), middleware.DisableCache(), middleware.GlobalAPIRateLimit())
+	ingress := middleware.MCPIngressRateLimit()
+	api := engine.Group("/api/mcp", gate, middleware.RouteTag("api"), middleware.DisableCache(), ingress)
 	api.GET("/oauth/callback/:id", middleware.CriticalRateLimit(), controller.MCPOAuthCallback)
 	api.GET("/oauth/client/:id", controller.MCPClientMetadata)
 	session := api.Group("", middleware.UserAuth(), func(c *gin.Context) {
@@ -33,8 +34,8 @@ func SetMCPRouter(engine *gin.Engine) {
 		}
 		c.Next()
 	})
-	writeLimit := middleware.MCPManagementRateLimit()
-	session.Use(writeLimit)
+	managementLimit := middleware.MCPManagementRateLimit()
+	session.Use(managementLimit)
 	session.POST("/integration/consent", controller.MCPIntegrationConsent)
 	session.GET("/marketplace", controller.MCPList)
 	session.GET("/connections", controller.MCPList)
@@ -58,7 +59,7 @@ func SetMCPRouter(engine *gin.Engine) {
 	admin.PUT("/servers/:id", middleware.RequirePermission(authz.MCPManage), controller.MCPWriteServer)
 	admin.DELETE("/servers/:id", middleware.RequirePermission(authz.MCPManage), controller.MCPWriteServer)
 	// Management requires the API key provisioned for the user OAuth binding.
-	integrations := engine.Group("/api/integrations/mcp", gate, middleware.RouteTag("api"), middleware.DisableCache(), middleware.GlobalAPIRateLimit())
+	integrations := engine.Group("/api/integrations/mcp", gate, middleware.RouteTag("api"), middleware.DisableCache(), ingress)
 	// Browser requests stay on the engine, including requests to start authorization.
 	integrations.Use(func(c *gin.Context) {
 		if c.GetHeader("Origin") != "" || c.GetHeader("Sec-Fetch-Site") != "" {
@@ -69,14 +70,15 @@ func SetMCPRouter(engine *gin.Engine) {
 	})
 	// Only the trusted backend can supply a return destination. User keys alone
 	// may manage connections but cannot choose a browser redirect.
-	integrations.POST("/connections/:id/authorize", middleware.RootAuth(), controller.RequireMCPAuthorization, writeLimit, controller.MCPIntegrationAuthorize)
-	integrations.Use(controller.RequireMCPIntegration, writeLimit)
+	integrations.POST("/connections/:id/authorize", middleware.RootAuth(), controller.RequireMCPAuthorization, managementLimit, controller.MCPIntegrationAuthorize)
+	integrations.Use(controller.RequireMCPIntegration, managementLimit)
 	integrations.GET("/marketplace", controller.MCPList)
 	integrations.GET("/connections", controller.MCPList)
 	integrations.GET("/connections/:id", controller.MCPIntegrationConnection)
 	integrations.POST("/personal", controller.MCPWriteServer)
 	integrations.POST("/personal/import", controller.MCPWriteServer)
 	integrations.POST("/subscriptions/:id", controller.MCPMembership)
+	integrations.PUT("/connections/:id", controller.MCPIntegrationConnection)
 	integrations.DELETE("/connections/:id", controller.MCPIntegrationConnection)
 
 	// Keep the data path outside dashboard gzip and model relay middleware.
@@ -88,9 +90,10 @@ func SetMCPRouter(engine *gin.Engine) {
 		AllowMethods:    []string{http.MethodGet, http.MethodPost, http.MethodDelete, http.MethodOptions},
 		AllowHeaders:    []string{"Authorization", "*"},
 		ExposeHeaders:   []string{"Mcp-Session-Id", "Mcp-Protocol-Version", "WWW-Authenticate", "Retry-After"},
-	}), middleware.RouteTag("mcp"), middleware.GlobalAPIRateLimit())
+	}), middleware.RouteTag("mcp"), ingress)
 	proxy.OPTIONS("/*path", func(c *gin.Context) { c.Status(http.StatusNoContent) })
-	proxy.POST("/*path", mcpsvc.Gateway)
-	proxy.GET("/*path", mcpsvc.Gateway)
-	proxy.DELETE("/*path", mcpsvc.Gateway)
+	gateway := mcpsvc.Gateway(middleware.MCPToolRateLimit())
+	proxy.POST("/*path", gateway)
+	proxy.GET("/*path", gateway)
+	proxy.DELETE("/*path", gateway)
 }

@@ -104,8 +104,8 @@ func open(value, purpose string, result any) error {
 	return common.Unmarshal(plain, result)
 }
 
-func privateHost(host string) bool {
-	for value := range strings.SplitSeq(os.Getenv("MCP_ALLOWED_PRIVATE_HOSTS"), ",") {
+func privateHost(host, allowed string) bool {
+	for value := range strings.SplitSeq(allowed, ",") {
 		if strings.EqualFold(strings.TrimSpace(value), host) {
 			return true
 		}
@@ -118,7 +118,7 @@ func endpoint(value string) (*url.URL, error) {
 	if err != nil || len(value) > 4096 || u.Hostname() == "" || u.User != nil || u.Fragment != "" || strings.ContainsAny(value, "\r\n\t ") {
 		return nil, fail(400, "Invalid MCP endpoint.")
 	}
-	if u.Scheme != "https" && !(u.Scheme == "http" && os.Getenv("MCP_ALLOW_HTTP") == "true" && privateHost(u.Hostname())) {
+	if u.Scheme != "https" && !(u.Scheme == "http" && os.Getenv("MCP_ALLOW_HTTP") == "true" && privateHost(u.Hostname(), os.Getenv("MCP_ALLOWED_PRIVATE_HOSTS"))) {
 		return nil, fail(400, "MCP endpoints must use HTTPS.")
 	}
 	return u, nil
@@ -145,6 +145,8 @@ func ErrorCode(status int, message string) string {
 		return "MCP_FORBIDDEN"
 	case 404:
 		return "MCP_NOT_FOUND"
+	case 429:
+		return "MCP_RATE_LIMITED"
 	case 409:
 		return "MCP_CONFLICT"
 	case 400, 413, 422:

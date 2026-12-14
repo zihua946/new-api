@@ -3,7 +3,6 @@ package mcp
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -25,7 +24,15 @@ type sessionHandle struct {
 	Expires  int64
 }
 
-func Gateway(c *gin.Context) {
+func Gateway(limit gin.HandlerFunc) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		call := gatewayCall{RequestID: c.GetString(common.RequestIdKey), HTTPMethod: c.Request.Method}
+		defer call.log(c, time.Now())
+		call.serve(c, limit)
+	}
+}
+
+func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc) {
 	// A gateway URL selects a configured server; clients cannot supply a target.
 	if !AllowedOrigin(c.GetHeader("Origin")) {
 		GatewayError(c, fail(403, "MCP request origin is not allowed."))
@@ -41,17 +48,63 @@ func Gateway(c *gin.Context) {
 		return
 	}
 	key := strings.TrimPrefix(parts[1], "sk-")
-	user, _, err := gatewayPrincipal(c, key)
+	user, token, err := gatewayPrincipal(c, key)
 	if err != nil {
 		GatewayError(c, err)
 		return
 	}
+	call.UserID, call.TokenID = user.Id, token.Id
 	c.Set("id", user.Id)
+	limit(c)
+	if c.IsAborted() {
+		if c.Writer.Status() == http.StatusTooManyRequests {
+			GatewayError(c, fail(http.StatusTooManyRequests, i18n.MsgMCPRateLimited))
+		}
+		return
+	}
 	requestPath := c.Request.URL.EscapedPath()
 	id := requestPath[strings.LastIndex(requestPath, "/")+1:]
 	if !validServerID(id) {
 		GatewayError(c, fail(404, "MCP server is unavailable."))
 		return
+	}
+	call.ServerID = id
+	method := ""
+	if c.Request.Method == http.MethodPost && c.Request.ContentLength != 0 {
+		body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, MaxBody))
+		if err != nil {
+			GatewayError(c, fail(413, "MCP request is too large."))
+			return
+		}
+		var envelope struct {
+			Version string            `json:"jsonrpc"`
+			ID      common.RawMessage `json:"id"`
+			Method  string            `json:"method"`
+			Params  struct {
+				Meta map[string]any    `json:"_meta"`
+				Name common.RawMessage `json:"name"`
+			} `json:"params"`
+		}
+		if common.Unmarshal(body, &envelope) != nil || envelope.Version != "2.0" {
+			GatewayError(c, fail(400, "Invalid MCP gateway request."))
+			return
+		}
+		method = envelope.Method
+		call.Method = logLabel(method)
+		if method == "tools/call" {
+			var name string
+			if common.Unmarshal(envelope.Params.Name, &name) == nil {
+				call.Tool = logLabel(name)
+			}
+		}
+		if len(envelope.ID) > 0 {
+			c.Set("mcp_rpc_id", envelope.ID)
+		}
+		if c.GetHeader("Mcp-Protocol-Version") == "2026-07-28" && (envelope.Params.Meta["io.modelcontextprotocol/protocolVersion"] != "2026-07-28" || c.GetHeader("Mcp-Method") != method) {
+			GatewayError(c, fail(400, "MCP request metadata does not match its headers."))
+			return
+		}
+		c.Request.Body = io.NopCloser(bytes.NewReader(body))
 	}
 	server, err := model.GetMCPServerForUser(id, user.Id)
 	if err != nil || !server.Enabled || requestPath != "/mcp"+server.GatewayPath+"/"+server.ID {
@@ -63,26 +116,32 @@ func Gateway(c *gin.Context) {
 		GatewayError(c, fail(403, "Authorize this MCP server in the marketplace first."))
 		return
 	}
-	accessToken, err := connectionToken(c.Request.Context(), row)
+	if c.Request.Method == http.MethodPost && c.Request.ContentLength == 0 {
+		GatewayError(c, fail(400, "Invalid MCP gateway request."))
+		return
+	}
+	accessToken, refresh, err := connectionToken(c.Request.Context(), row)
 	if err != nil {
 		GatewayError(c, err)
 		return
 	}
-	// Refresh can take time; revoke/configuration checks must be repeated before forwarding.
-	currentUser, _, err := gatewayPrincipal(c, key)
-	if err != nil {
-		GatewayError(c, err)
-		return
-	}
-	if currentUser.Id != user.Id {
-		GatewayError(c, fail(403, "API key access is denied."))
-		return
-	}
-	currentServer, serverErr := model.GetMCPServerForUser(server.ID, user.Id)
-	current, connectionErr := model.GetMCPConnection(user.Id, server.ID)
-	if serverErr != nil || connectionErr != nil || !currentServer.Enabled || currentServer.Revision != server.Revision || !current.Enabled || current.Revision != row.Revision {
-		GatewayError(c, fail(403, "Authorize this MCP server again."))
-		return
+	if refresh {
+		currentUser, currentToken, err := gatewayPrincipal(c, key)
+		if err != nil {
+			GatewayError(c, err)
+			return
+		}
+		if currentUser.Id != user.Id || currentToken.Id != token.Id {
+			GatewayError(c, fail(403, "API key access is denied."))
+			return
+		}
+		currentServer, serverErr := model.GetMCPServerForUser(server.ID, user.Id)
+		current, connectionErr := model.GetMCPConnection(user.Id, server.ID)
+		if serverErr != nil || connectionErr != nil || !currentServer.Enabled || currentServer.Revision != server.Revision || !current.Enabled || current.ID != row.ID || current.Revision != row.Revision || current.ServerRevision != server.Revision {
+			GatewayError(c, fail(403, "Authorize this MCP server again."))
+			return
+		}
+		server = currentServer
 	}
 	target, err := endpoint(server.URL)
 	if err != nil {
@@ -113,37 +172,7 @@ func Gateway(c *gin.Context) {
 		GatewayError(c, fail(400, "An MCP session is required to resume this stream."))
 		return
 	}
-	method := ""
-	if c.Request.Method == http.MethodPost {
-		body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, MaxBody))
-		if err != nil {
-			GatewayError(c, fail(413, "MCP request is too large."))
-			return
-		}
-		var envelope struct {
-			Version string          `json:"jsonrpc"`
-			ID      json.RawMessage `json:"id"`
-			Method  string          `json:"method"`
-			Params  struct {
-				Meta map[string]any `json:"_meta"`
-			} `json:"params"`
-		}
-		if common.Unmarshal(body, &envelope) != nil || envelope.Version != "2.0" {
-			GatewayError(c, fail(400, "Invalid MCP gateway request."))
-			return
-		}
-		method = envelope.Method
-		if len(envelope.ID) > 0 {
-			c.Set("mcp_rpc_id", envelope.ID)
-		}
-		if c.GetHeader("Mcp-Protocol-Version") == "2026-07-28" && (envelope.Params.Meta["io.modelcontextprotocol/protocolVersion"] != "2026-07-28" || c.GetHeader("Mcp-Method") != method) {
-			GatewayError(c, fail(400, "MCP request metadata does not match its headers."))
-			return
-		}
-		c.Request.Body = io.NopCloser(bytes.NewReader(body))
-	}
 	client := httpClient(time.Duration(server.Timeout) * time.Second)
-	defer client.CloseIdleConnections()
 	// Apply a deadline to ordinary operations, but not legacy GET streams or
 	// modern subscription streams. Streaming responses are flushed immediately.
 	ctx := c.Request.Context()
@@ -174,6 +203,7 @@ func Gateway(c *gin.Context) {
 			request.Out.Header = out
 		},
 		ModifyResponse: func(response *http.Response) error {
+			call.UpstreamStatus = response.StatusCode
 			response.Header.Del("Set-Cookie")
 			response.Header.Del("Access-Control-Allow-Origin")
 			response.Header.Del("Access-Control-Allow-Credentials")
@@ -213,6 +243,9 @@ func Gateway(c *gin.Context) {
 			}
 			response.Header.Set("Cache-Control", "no-store")
 			response.Header.Set("X-Accel-Buffering", "no")
+			if method == "tools/call" && response.StatusCode == http.StatusOK {
+				call.observe(response)
+			}
 			return nil
 		},
 		ErrorHandler: func(_ http.ResponseWriter, _ *http.Request, err error) {
@@ -276,5 +309,7 @@ func GatewayError(c *gin.Context, err error) {
 	}
 	c.Header("Cache-Control", "no-store")
 	id, _ := c.Get("mcp_rpc_id")
-	c.AbortWithStatusJSON(status, gin.H{"jsonrpc": "2.0", "id": id, "error": gin.H{"code": -32000, "message": i18n.T(c, message), "data": gin.H{"code": ErrorCode(status, message)}}})
+	code := ErrorCode(status, message)
+	c.Set("mcp_error_code", code)
+	c.AbortWithStatusJSON(status, gin.H{"jsonrpc": "2.0", "id": id, "error": gin.H{"code": -32000, "message": i18n.T(c, message), "data": gin.H{"code": code}}})
 }

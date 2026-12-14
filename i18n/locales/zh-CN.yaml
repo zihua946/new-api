@@ -100,6 +100,7 @@ channel.upstream_update_more_omitted: "（其余 {{.Count}} 个已省略）"
 channel.notify_scheduled_subject: "渠道“{{.Name}}” (#{{.Id}}) 插件通知"
 
 # MCP gateway
+mcp.rate_limited: "请求过于频繁"
 "A valid API key is required.": "需要有效的 API 密钥。"
 "API key access is denied.": "此 API 密钥无权访问。"
 "An MCP session is required to resume this stream.": "恢复此流需要 MCP 会话。"

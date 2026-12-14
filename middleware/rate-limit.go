@@ -205,15 +205,26 @@ func UserCriticalRateLimit(scope string) func(c *gin.Context) {
 	)
 }
 
-// MCPManagementRateLimit shares one write budget per connection owner across
-// the dashboard and integrations. List refreshes must still work after a 429.
+// The pre-authentication ceiling is deliberately wider than the user budgets.
+// An engine's egress IP must not consume the dashboard's global API budget.
+func MCPIngressRateLimit() gin.HandlerFunc {
+	return rateLimitFactory(max(1, common.GetEnvOrDefault("MCP_IP_RATE_LIMIT", 3600)), 60, "MCP-IP")
+}
+
+func MCPToolRateLimit() gin.HandlerFunc {
+	return userRateLimitFactory(max(1, common.GetEnvOrDefault("MCP_TOOL_RATE_LIMIT", 300)), 60, "MCP-TOOL")
+}
+
+// Both management APIs share the same read and write budgets per connection owner.
 func MCPManagementRateLimit() gin.HandlerFunc {
-	limit := userRateLimitFactory(60, 60, "MCP")
+	read := userRateLimitFactory(max(1, common.GetEnvOrDefault("MCP_READ_RATE_LIMIT", 300)), 60, "MCP-READ")
+	write := userRateLimitFactory(60, 60, "MCP")
 	return func(c *gin.Context) {
 		if c.Request.Method == http.MethodGet {
-			return
+			read(c)
+		} else {
+			write(c)
 		}
-		limit(c)
 		if c.IsAborted() && c.Writer.Status() == http.StatusTooManyRequests {
 			common.ApiErrorStatus(c, http.StatusTooManyRequests, common.NewMessage("Too many requests"))
 		}

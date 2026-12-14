@@ -229,7 +229,9 @@ func FinishMCPRefresh(row *MCPUserConnection, grantCipher string, rejected bool)
 	if rejected {
 		updates["grant_cipher"], updates["enabled"] = "", false
 	}
-	server := DB.Model(&MCPServer{}).Select("1").Where("id = ? AND revision = ? AND enabled = ?", row.ServerID, row.ServerRevision, true)
+	// An administrator can temporarily disable a server during rotation.
+	// Persist the new refresh token even then. Callers recheck enabled before use.
+	server := DB.Model(&MCPServer{}).Select("1").Where("id = ? AND revision = ?", row.ServerID, row.ServerRevision)
 	result := DB.Model(&MCPUserConnection{}).
 		Where("id = ? AND server_revision = ? AND refresh_claim = ? AND grant_cipher = ?", row.ID, row.ServerRevision, row.RefreshClaim, row.GrantCipher).
 		Where("EXISTS (?)", server).Updates(updates)

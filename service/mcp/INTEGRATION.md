@@ -35,7 +35,20 @@ NEW_API_MCP_RETURN_URL=https://engine.example.com/mcp
 
 下表两列请求分别以 `/v1/mcp` 和 `/api/integrations/mcp` 为前缀。`:id` 为列表或创建结果中的服务 ID，由 8 位小写字母或数字组成。除发起授权外，表中发往 new-api 的请求都用绑定的用户密钥。
 
-new-api 面板与集成接口的 MCP 管理写请求共用每用户每分钟 60 次的额度。发起授权按目标用户计数，连接、暂停和自动检查各计一次。超限时返回 HTTP 429，可参考 `Retry-After` 响应头等待后重试。列表和详情查询、OAuth 回调与工具调用不消耗这份额度，仍受各自的限流规则约束。
+### 限流
+
+new-api 的 MCP 路由使用独立计数器，不占用普通 API 的全局 IP 额度。每个窗口为 60 秒，配置项在进程启动时读取。面板和集成接口按同一个 new-api 用户累计，多个 API Key 共用该用户的额度。
+
+| 范围 | 默认上限 | 配置 |
+| --- | ---: | --- |
+| 管理 GET 列表和详情 | 每用户 300 次 | `MCP_READ_RATE_LIMIT` |
+| 管理写入 | 每用户 60 次 | 固定。发起授权按目标用户计数，预览、确认、暂停、自动检查分别计次 |
+| 工具网关 `/mcp/*` | 每用户 300 次 | `MCP_TOOL_RATE_LIMIT`。初始化、通知、列举、工具调用、打开流、删除会话分别计次 |
+| MCP 入口保护 | 每来源 IP 3600 次 | `MCP_IP_RATE_LIMIT`。鉴权前执行，涵盖上述请求和未认证请求 |
+
+OAuth 回调额外保留敏感操作的 IP 限流。普通 API（含模型取钥）保留原有规则。多实例建议使用共享 Redis，单机内存额度只对本进程生效。多个用户共用 known-engine 出口时，按总流量设置入口上限。收到 HTTP 429 时参考 `Retry-After` 秒数提示稍后再试。不要自动重放写入或 `tools/call`。
+
+### 已接入的接口
 
 | 浏览器 → known-engine | known-engine → new-api | 行为及浏览器收到的结果 |
 | --- | --- | --- |
@@ -68,6 +81,32 @@ known-engine 检查 `success` 并取出 `data`，浏览器直接收到 `{"items"
 ```
 
 批量导入时使用 `{"mcpServers":{"团队资料":{"url":"https://tools.example.com/mcp"}}}`。每项支持 `url`、`type`、`timeout` 和 `headers`。
+
+## known-engine 维护指南：将开关与断开分开
+
+**当前进度**　new-api 已支持暂停。known-engine 当前只实现了断开，以下 `PUT /v1/mcp/connections/{id}` 是待接入的接口。保留原来的 DELETE，不能把它用作关闭开关的请求。
+
+| 用户操作 | known-engine 后端向 new-api 发出的请求 | 生效范围 |
+| --- | --- | --- |
+| 关闭开关 | `PUT /api/integrations/mcp/connections/{id}`，请求体为 `{"enabled":false}` | 仅暂停当前用户，保留成员记录和有效授权，旧 MCP 会话及待完成的上游 OAuth 回调失效 |
+| 打开开关 | 复用 `POST /api/integrations/mcp/connections/{id}/authorize` 和下文的确认、回跳流程 | 用户在 new-api 确认。有效授权可以复用，只有需要上游授权时才跳转到提供方 |
+| 明确选择断开并清除授权 | `DELETE /api/integrations/mcp/connections/{id}` | 清除该用户在网关保存的 OAuth 授权，保留成员记录和服务配置。不会删除服务配置中的静态请求头 |
+
+同一用户的所有应用和 API Key 都受开关影响，其他用户和上游 MCP Server 继续运行。暂停阻止后续网关请求，已经转发的工具操作不会被撤回。管理员禁用市场服务时，所有用户暂时无法调用，恢复时保留原有的授权和各自的开关状态。修改超时也保留授权。更换上游 URL、认证模式、凭据或 OAuth 客户端后需重新连接。
+
+### 维护人实施步骤
+
+1. 在 known-engine 的 `services/routers/mcp.py` 添加 `PUT /v1/mcp/connections/{server_id}`。复用 `User`、`ServerID`、`mcp_user` 和现有错误映射，要求请求体为布尔值 `false` 的 `enabled` 字段。当前用户从登录会话获取，禁止浏览器指定用户或凭据。
+2. 调用已有的 `services/mcp_gateway.py` 中的 `manage(user, 'PUT', f'/connections/{server_id}', body={'enabled': False})`。它会使用该用户绑定的模型密钥，无需单独取钥或传 Root 凭据。new-api 成功返回 HTTP 200 和 `{"success":true,"message":"","data":null}`，known-engine 可与断开接口一样返回 `{"success":true}`。
+3. 在 `frontend/src/api/mcp.ts` 增加暂停方法，在 `frontend/src/views/MCPPage.vue` 将关闭绑定到暂停、开启绑定到现有 `startAuthorization`。不要发送 `{"enabled":true}`，new-api 会返回 400。保留独立的断开按钮和二次确认。操作期间禁用重复点击，失败、取消或回跳后重新查询连接详情，页面以服务端结果为准。
+4. 开关和圆点只使用 `status === 'connected'`，开启为绿色，关闭为灰色。暂停且授权仍有效时会同时看到 `status=paused` 与 `authorization_status=authorized` 或 `not_required`。不要仅凭授权状态打开开关。服务 `unavailable` 时禁用开关。对已断开的记录重复暂停不会生成新授权。
+
+### 验收清单
+
+- 授权后关闭，详情为 `paused`，`has_connection=true`，原用户用任一有效 API Key 直接请求工具网关均返回 403，上游不收到新的工具请求。另一位已连接用户仍可调用。
+- 再开启并完成确认，原授权有效时不重复请求上游授权。重新初始化 MCP 会话后调用成功。用户取消确认时保持暂停。
+- 明确断开后，详情为 `disconnected`，保存的 OAuth 授权已清除，重新连接需要重新取得授权。静态请求头和无需授权的服务按原配置连接。
+- 在 `tests/L4_gateway/test_casdoor_api.py` 和 `frontend/src/views/__tests__/MCPPage.test.ts` 覆盖 PUT 与 DELETE 的区分、非法参数、跨用户访问、429 以及取消回跳。验证浏览器始终收不到用户 API Key、上游令牌或 Root 凭据。
 
 ## 模型密钥和缓存
 
@@ -120,6 +159,10 @@ async with open_mcp_session(task.user_id, server_id) as session:
 
 工具网关检查 API Key 所属用户、服务和连接是否启用、服务版本是否匹配，并按需刷新上游 OAuth 令牌。该路径允许同一用户的其他有效 API Key，不要求命中 `model_token_id`。new-api 使用服务配置的请求头和上游授权访问 MCP 服务，不向上游转发调用方的模型密钥。
 
-new-api 面板的开关只控制当前用户的网关连接。关闭后连接进入 `paused` 状态，保留已保存的授权。此时该用户使用任何密钥经网关调用该服务都会被拒绝，不会停止上游 MCP Server 或影响其他用户。known-engine 的断开操作还会清除该用户在 new-api 保存的连接授权。
+known-engine 的取钥缓存不会延长网关授权。工具网关逐请求校验密钥、用户、服务及连接，在进入或等待 OAuth 刷新后重新校验这些状态。HTTP 连接池复用上游网络连接，每次请求单独设置凭据和 MCP 会话头。
 
-退出 known-engine 会使该登录会话失效，已授权的后台任务仍可使用有效密钥。停用某个密钥只会阻止该密钥继续调用。
+### 排查工具调用
+
+在 new-api 服务日志中按 `MCP gateway` 和 `request_id` 关联调用。日志包含校验后可用的 `user_id`、`token_id`、`server_id`、方法、工具名、耗时、HTTP 和上游状态、网关错误码。不会记录请求参数、响应正文、完整 URL、会话标识或凭据。
+
+`tools/call` 返回 HTTP 200 时，`tool_outcome` 区分 `success`、`tool_error`、`rpc_error` 和 `unknown`。仅分析不超过 64 KiB 的完整 JSON 或 SSE，并匹配原请求 ID。响应过大、格式不匹配或流未完整结束时按 `unknown` 处理，原响应仍正常转发。JSON-RPC 错误仅记录数值 `rpc_error_code`。

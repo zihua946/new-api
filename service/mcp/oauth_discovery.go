@@ -163,7 +163,6 @@ func discover(ctx context.Context, server *model.MCPServer, challenge *oauthChal
 	headers.Set("Mcp-Protocol-Version", "2026-07-28")
 	headers.Set("Mcp-Method", "server/discover")
 	client := httpClient(time.Duration(server.Timeout) * time.Second)
-	defer client.CloseIdleConnections()
 	responseHeaders, reply, probeErr := probeCall(ctx, client, server.URL, headers, `{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"new-api","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}}}`)
 	var failure *Failure
 	legacy := errors.As(probeErr, &failure) && (failure.Status == 400 || failure.Status == 404 || failure.Status == 405)

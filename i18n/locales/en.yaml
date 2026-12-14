@@ -99,6 +99,7 @@ channel.upstream_update_more_omitted: " ({{.Count}} more omitted)"
 channel.notify_scheduled_subject: "Channel \"{{.Name}}\" (#{{.Id}}) plugin notification"
 
 # MCP gateway
+mcp.rate_limited: "Too many requests"
 "A valid API key is required.": "A valid API key is required."
 "API key access is denied.": "API key access is denied."
 "An MCP session is required to resume this stream.": "An MCP session is required to resume this stream."

@@ -70,7 +70,7 @@ func CheckConnection(ctx context.Context, serverID string, identity model.AuthSe
 			err = saveErr
 		}
 	}()
-	accessToken, err := connectionToken(ctx, row)
+	accessToken, _, err := connectionToken(ctx, row)
 	if err != nil {
 		return err
 	}
@@ -99,7 +99,6 @@ func CheckConnection(ctx context.Context, serverID string, identity model.AuthSe
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(server.Timeout)*time.Second)
 	defer cancel()
 	client := httpClient(time.Duration(server.Timeout) * time.Second)
-	defer client.CloseIdleConnections()
 	headers.Set("Mcp-Protocol-Version", "2025-11-25")
 	headers.Set("Mcp-Method", "initialize")
 	responseHeaders, reply, err := probeCall(ctx, client, server.URL, headers,
