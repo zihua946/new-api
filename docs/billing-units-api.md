@@ -74,7 +74,9 @@ curl -X DELETE "$BASE/api/billing-units/$UNIT_ID/members/$ALICE_ID" \
   -H "Authorization: Bearer $OWNER_AUTH"
 ```
 
-成员本人仍使用原生 Token 管理接口及个人消费日志接口。此轮资金注入为管理员测试/运营接口，不是支付宝充值；负责人在线购买单元订阅/充值的支付入口尚未交付，不能用管理员凭证下发前端代替。已通过可信平台身份接口打通 Casdoor 身份与 knowengine 个人 Token 调用；new-api 用户在首次模型任务时按需开通。
+成员本人仍使用原生 Token 管理接口及个人消费日志接口。此轮资金注入为管理员测试/运营接口，不是支付宝充值；负责人在线购买单元订阅/充值的支付入口尚未交付，不能用管理员凭证下发前端代替。
+
+known-engine 通过[可信平台身份接口](#可信平台身份接口)按 Casdoor 身份获取个人模型 Token。启用 `MODEL_GATEWAY_ENABLED` 后，登录时就会调用该接口，按需开通 new-api 用户。模型任务取钥、MCP 管理首次取钥或发起 MCP 授权也可触发开户。
 
 ## 验证与升级
 
@@ -104,30 +106,31 @@ MODEL_GATEWAY_TEST_MYSQL_URL='...' MODEL_GATEWAY_TEST_NEW_API_BINARY='...' \
 
 ## 可信平台身份接口
 
-`POST /api/integrations/model-credentials`：仅 RootAuth，供已完成 SSO 验证的受信任平台后端调用。它不是公开的“传 subject 登录”接口，不接受普通模型 Token，不接受调用方指定 native 用户、付款账户、额度或角色。root 管理凭证仅放服务器配置，严禁发给浏览器、业务用户或作为模型调用的 Authorization。
+`POST /api/integrations/model-credentials` 受 `RootAuth` 保护，供已完成 SSO 验证的受信任平台后端调用。后端使用只含 `model_credentials:write` 的 Root PAT，或使用[指纹已配置的旧版 Root 令牌](authentication.md#升级注意事项)。这两种服务凭据也可用于[发起 MCP 授权](../service/mcp/INTEGRATION.md#授权和回跳)，只保存在服务端，严禁发给浏览器、业务用户或用于模型推理。
 
-请求：
+取钥接口也接受有效的 Root 面板登录会话。发起 MCP 授权则必须使用上述服务凭据。普通模型 Token 无法调用这两个接口。调用方通过已验证的身份请求密钥，不能指定 native 用户、付款账户、额度或角色。
 
 ```json
 {"provider_id": 1, "issuer": "https://sso.example.com", "subject": "immutable-sso-subject", "display_name": "张三"}
 ```
 
-响应（HTTP 200，`Cache-Control: no-store`）：
+成功时返回 HTTP 200 和 `Cache-Control: no-store`。
 
 ```json
-{"success": true, "data": {"user_id": 12, "token_id": 34, "key": "sk-<personal-model-token>"}}
+{"success": true, "message": "", "data": {"user_id": 12, "token_id": 34, "key": "sk-<personal-model-token>"}}
 ```
 
+- `data.user_id` 是 new-api 用户 ID，`data.token_id` 是个人模型 Token 的记录 ID，对应绑定中的 `model_token_id`。调用模型、查询 MCP 市场等操作使用 `Authorization: Bearer <data.key>`，保留 `key` 已有的 `sk-` 前缀。两个 ID 都不能代替密钥。
 - `display_name` 为可选显示名，来自受信任平台已经验证的 SSO `name`，不能取浏览器自行提交的任意资料。首次开户写入；后续断言仅在非空且有变化时更新。去除首尾空白后最多保留 20 个 Unicode 字符；省略或全空白保留原值，首次无值沿用 `SSO user`。
 - 显示名允许重复，绝不用于查找或合并账户；原有 username、用户 ID、身份绑定、模型 Token、权限、余额和账单关系不变。不新增表或唯一约束。
 - 已有模型 Token 绑定的账户直接使用该 OAuth 提供商登录时，也从验证后的用户资料更新显示名。普通 OAuth 账户（`model_token_id=0`）沿用原有行为。同步发生于登录/获取模型凭证时，不运行定时同步；SSO 改名后旧页面可能需重新登录或刷新。
 - `provider_id` 是已通过原生 `/api/custom-oauth-provider/` 配置的自定义 OAuth 提供商 ID。提供商必须启用，`user_id_field` 为 `sub`，`well_known` 精确对应 issuer 后加 `/.well-known/openid-configuration`。当前断言接口不支持配置了 `access_policy` 的提供商，会拒绝而不绕过该策略。
 - 调用平台必须先验签、校验 issuer/audience/会话与用户权限，再从可信身份绑定读取 subject。此接口信任 root 后端断言，本身不接收或二次校验 Casdoor access_token；不可直接代理任意客户端提交的 subject。
 - 按原生 `user_oauth_bindings(provider_id, provider_user_id)` 查找用户；不存在时，在同一事务内创建普通 native User、绑定和个人模型 Token，不按姓名或邮箱自动认领旧账户。新用户沿用原生 `QuotaForNewUser` 配置；正式计费可设为 0。
-- 绑定增加 `model_token_id`（默认 0）来记录该平台个人 Token。首次生成无限 Token 额度（钱包或订阅依然必须有余额）；重复/并发调用返回同一 Token，不重置原生限额、用量、状态或模型权限。
-- 原生用户禁用、Token 禁用/删除/过期、身份冲突、提供商不匹配等返回 409 `model identity unavailable`；缺少字段返回 400；无 root 权限由鉴权层拒绝。没有自动重建、恢复 Token 的兜底。需要显式运维处理后重试。
+- 仅在 `model_token_id=0` 时创建个人 Token。新 Token 默认永不过期（`expired_time=-1`），Token 额度无限，付费模型调用仍需钱包或订阅有余额。重复或并发调用返回同一 Token，保留已有的过期时间、限额、用量、状态和模型权限。
+- 原生用户禁用、Token 禁用、删除或过期、身份冲突、提供商不匹配等返回 409 `model identity unavailable`，不会自动重建或恢复 Token。缺少必填字段、`provider_id` 非正数或 `subject` 超过 256 字节时返回 400 `invalid identity`。无 Root 权限的请求由鉴权层拒绝。
 - 原生账户、绑定和 Token 写入在一个数据库事务里。响应丢失后再次调用仍返回已提交的同一身份；没有跨系统“已创建/待同步”状态表。既有用户按用户行锁并发，只有首次开户按提供商行锁串行，避免重复开户。
-- 审计只记录提供商、用户和 Token ID；响应包含真实模型密钥，调用方禁止记录响应正文。
+- 取钥操作的审计参数为提供商、用户和 Token ID。响应包含真实模型密钥，调用方禁止记录响应正文。
 
 ```bash
 curl -X POST "$BASE/api/integrations/model-credentials" \
