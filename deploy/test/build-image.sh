@@ -5,7 +5,7 @@ umask 077
 
 repo=$(git -C "$(dirname "$(readlink -f "$0")")" rev-parse --show-toplevel)
 runtime=new-api-test-runtime:bookworm-v1
-pin=/opt/new-api-test/bookworm-v1.iid
+pin=/opt/new-api-test/${runtime#*:}.iid
 export DOCKER_BUILDKIT=1
 
 if [[ $# == 1 && $1 == --init-runtime ]]; then
@@ -23,6 +23,7 @@ if [[ ! -s $pin ]] || [[ $(docker image inspect -f '{{.Id}}' "$runtime") != "$(<
     echo "Missing or changed $runtime. Check $pin before building." >&2
     exit 1
 fi
+runtime_layers=$(docker image inspect -f '{{join .RootFS.Layers " "}}' "$(<"$pin")")
 
 check=false
 if [[ ${1:-} == --check ]]; then
@@ -64,14 +65,18 @@ fi
 docker build --pull=false --network=none --iidfile "$work/image.iid" \
     --label "org.opencontainers.image.revision=$revision" -f - "$context" <<EOF
 FROM $runtime
+WORKDIR /data
 COPY LICENSE NOTICE THIRD-PARTY-LICENSES.md /licenses/
 COPY new-api /new-api
 EXPOSE 3000
-WORKDIR /data
 ENTRYPOINT ["/new-api"]
 EOF
 
 image=$(<"$work/image.iid")
+if [[ $(docker image inspect -f '{{join .RootFS.Layers " "}}' "$image") != "$runtime_layers "* ]]; then
+    echo "Built image does not use the pinned runtime layers" >&2
+    exit 1
+fi
 if [[ $(docker run --rm --network=none "$image" --version) != "$version" ]]; then
     echo "Binary does not match $revision" >&2
     exit 1
