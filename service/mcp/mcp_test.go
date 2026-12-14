@@ -820,6 +820,44 @@ func TestMCPRefreshDoesNotRestoreInvalidatedGrant(t *testing.T) {
 	}
 }
 
+func TestMCPLateRefreshCannotReplaceScopeUpgrade(t *testing.T) {
+	user, identity := fixture(t)
+	up := mockUpstream(t)
+	up.Expires.Store(1)
+	server := addServer(t, up.Resource, "oauth")
+	complete(t, server, start(t, server, identity, up), up)
+	engine, key := gateway(t, user.Id)
+	up.AnonymousHandshake, up.ToolAuthStatus = true, 403
+	up.ToolChallenge = `Bearer error="insufficient_scope", resource_metadata="` + up.URL + `/protected-tools", scope="write"`
+	up.RejectAccess.Store(true)
+	res := invoke(engine, server.ID, key, "tools/call", "")
+	require.Contains(t, res.Body.String(), "MCP_AUTHORIZATION_REQUIRED")
+	upgrade := start(t, server, identity, up)
+
+	// Block the first refresh after starting the browser flow.
+	up.Refreshes.Store(0)
+	up.Expires.Store(3600)
+	up.refreshStarted, up.refreshContinue = make(chan struct{}), make(chan struct{})
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- invoke(engine, server.ID, key, "tools/list", "") }()
+	select {
+	case <-up.refreshStarted:
+	case early := <-done:
+		t.Fatalf("request ended before refresh with HTTP %d", early.Code)
+	}
+	_, err := mcp.CompleteConnection(t.Context(), server.ID, upgrade.State, upgrade.Cookie, "code", up.URL, "")
+	close(up.refreshContinue)
+	late := <-done
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusConflict, late.Code)
+
+	// A repeated challenge for the new scope must not ask for it again.
+	denied := invoke(engine, server.ID, key, "tools/call", "")
+	assert.Contains(t, denied.Body.String(), "MCP_UPSTREAM_FORBIDDEN")
+	up.RejectAccess.Store(false)
+	assert.Equal(t, http.StatusOK, invoke(engine, server.ID, key, "tools/list", "").Code)
+}
+
 func TestMCPRefreshRotationSurvivesPause(t *testing.T) {
 	for _, resumeEarly := range []bool{false, true} {
 		t.Run(fmt.Sprintf("resume_before_refresh_completes=%t", resumeEarly), func(t *testing.T) {
