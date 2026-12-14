@@ -29,7 +29,7 @@ func MCPIntegrationConnection(c *gin.Context) {
 	userID := c.GetInt("id")
 	server, err := model.GetMCPServerForUser(c.Param("id"), userID)
 	if err != nil {
-		mcpError(c, err)
+		mcpLookupError(c, err)
 		return
 	}
 	if c.Request.Method == http.MethodPut || c.Request.Method == http.MethodDelete {

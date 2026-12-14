@@ -109,7 +109,7 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc, streams *s
 	}
 	server, row, err := model.GetMCPGatewayConnection(c.Request.Context(), user.Id, id)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		GatewayError(c, fail(503, databaseError))
+		GatewayError(c, DatabaseUnavailable())
 		return
 	}
 	if err != nil || !server.Enabled || requestPath != "/mcp"+server.GatewayPath+"/"+server.ID {
@@ -303,7 +303,7 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc, streams *s
 func gatewayPrincipal(ctx context.Context, clientIP, key string) (*model.User, *model.Token, error) {
 	user, token, err := model.GetMCPPrincipal(ctx, key)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, nil, fail(503, databaseError)
+		return nil, nil, DatabaseUnavailable()
 	}
 	if err != nil || !gatewayKeyActive(token) || model.AccessTokenFingerprint(key) != model.AccessTokenFingerprint(token.Key) {
 		return nil, nil, fail(401, "A valid API key is required.")

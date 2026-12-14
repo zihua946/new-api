@@ -39,6 +39,14 @@ func mcpError(c *gin.Context, err error) {
 	common.ApiErrorStatus(c, status, common.NewMessage(message), gin.H{"code": mcpsvc.ErrorCode(status, message)})
 }
 
+func mcpLookupError(c *gin.Context, err error) {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		mcpError(c, err)
+		return
+	}
+	mcpError(c, mcpsvc.DatabaseUnavailable())
+}
+
 func MCPList(c *gin.Context) {
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
 	page = min(max(page, 1), 100000)
@@ -123,7 +131,7 @@ func MCPWriteServer(c *gin.Context) {
 	if c.Param("id") != "" {
 		existing, err = model.GetMCPServer(c.Param("id"))
 		if err != nil {
-			mcpError(c, err)
+			mcpLookupError(c, err)
 			return
 		}
 		if existing.OwnerUserID != ownerID {
@@ -175,7 +183,7 @@ func MCPConnect(c *gin.Context) {
 	}
 	_, err := model.GetMCPServerForUser(c.Param("id"), identity.UserID)
 	if err != nil {
-		mcpError(c, err)
+		mcpLookupError(c, err)
 		return
 	}
 	defer func() { mcpAudit(c, c.GetInt("id"), "mcp.connection.change", err == nil) }()
@@ -291,7 +299,7 @@ func MCPMembership(c *gin.Context) {
 	}
 	mcpAudit(c, c.GetInt("id"), "mcp.connection.change", err == nil)
 	if err != nil {
-		mcpError(c, err)
+		mcpLookupError(c, err)
 		return
 	}
 	common.ApiSuccess(c, nil)
@@ -313,6 +321,10 @@ func MCPCheck(c *gin.Context) {
 
 func MCPClientMetadata(c *gin.Context) {
 	server, err := model.GetMCPServer(c.Param("id"))
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		mcpError(c, mcpsvc.DatabaseUnavailable())
+		return
+	}
 	if err != nil || !server.Enabled {
 		c.AbortWithStatus(404)
 		return

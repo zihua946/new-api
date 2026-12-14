@@ -31,25 +31,26 @@ type ServerInput struct {
 }
 
 type ServerView struct {
-	Headers             map[string]string `json:"headers,omitempty"`
-	ID                  string            `json:"id"`
-	Source              string            `json:"source"`
-	Description         string            `json:"description"`
-	AuthorizationStatus string            `json:"authorization_status"`
-	CheckStatus         string            `json:"check_status"`
-	HeaderNames         []string          `json:"header_names,omitempty"`
-	Name                string            `json:"name"`
-	Type                string            `json:"type"`
-	GatewayURL          string            `json:"gateway_url"`
-	Status              string            `json:"status"`
-	URL                 string            `json:"url,omitempty"`
-	AuthMode            string            `json:"auth_mode,omitempty"`
-	Timeout             int               `json:"timeout,omitempty"`
-	Enabled             bool              `json:"enabled"`
-	Revision            string            `json:"revision,omitempty"`
-	HasHeaders          bool              `json:"has_headers"`
-	HasConnection       bool              `json:"has_connection"`
-	HasClient           bool              `json:"has_client"`
+	Headers              map[string]string `json:"headers,omitempty"`
+	ID                   string            `json:"id"`
+	Source               string            `json:"source"`
+	Description          string            `json:"description"`
+	AuthorizationStatus  string            `json:"authorization_status"`
+	ScopeUpgradeRequired bool              `json:"scope_upgrade_required,omitempty"`
+	CheckStatus          string            `json:"check_status"`
+	HeaderNames          []string          `json:"header_names,omitempty"`
+	Name                 string            `json:"name"`
+	Type                 string            `json:"type"`
+	GatewayURL           string            `json:"gateway_url"`
+	Status               string            `json:"status"`
+	URL                  string            `json:"url,omitempty"`
+	AuthMode             string            `json:"auth_mode,omitempty"`
+	Timeout              int               `json:"timeout,omitempty"`
+	Enabled              bool              `json:"enabled"`
+	Revision             string            `json:"revision,omitempty"`
+	HasHeaders           bool              `json:"has_headers"`
+	HasConnection        bool              `json:"has_connection"`
+	HasClient            bool              `json:"has_client"`
 }
 
 type ServerPage struct {
@@ -79,16 +80,16 @@ func ListServers(userID int, scope string, page int, search string) (*ServerPage
 	}
 	result := &ServerPage{Items: []ServerView{}}
 	if err = mine.Count(&result.MineTotal).Error; err != nil {
-		return nil, err
+		return nil, DatabaseUnavailable()
 	}
 	if scope == "mine" && search == "" {
 		result.Total = result.MineTotal
 	} else if err = query.Count(&result.Total).Error; err != nil {
-		return nil, err
+		return nil, DatabaseUnavailable()
 	}
 	var servers []model.MCPServer
 	if err = query.Order("owner_user_id DESC, created_at DESC, id").Offset((page - 1) * 50).Limit(50).Find(&servers).Error; err != nil {
-		return nil, err
+		return nil, DatabaseUnavailable()
 	}
 	ids := make([]string, 0, len(servers))
 	for _, server := range servers {
@@ -97,7 +98,7 @@ func ListServers(userID int, scope string, page int, search string) (*ServerPage
 	var connections []model.MCPUserConnection
 	if len(ids) > 0 && scope != "admin" {
 		if err = model.DB.Where("user_id = ? AND server_id IN ?", userID, ids).Find(&connections).Error; err != nil {
-			return nil, err
+			return nil, DatabaseUnavailable()
 		}
 	}
 	byServer := make(map[string]*model.MCPUserConnection, len(connections))
@@ -153,6 +154,7 @@ func serverView(server *model.MCPServer, row *model.MCPUserConnection, base stri
 			view.Status = "paused"
 			if row.Enabled {
 				view.Status = "connected"
+				view.ScopeUpgradeRequired = server.Enabled && row.GrantCipher != "" && row.ChallengeCipher != ""
 			}
 		}
 		if view.AuthorizationStatus == "reauthorize" {
@@ -168,6 +170,9 @@ func serverView(server *model.MCPServer, row *model.MCPUserConnection, base stri
 // ownerID is zero for the administrator's catalog, or the authenticated owner.
 func ServerDetails(id string, ownerID int) (*ServerView, error) {
 	server, err := model.GetMCPServer(id)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, DatabaseUnavailable()
+	}
 	if err != nil || server.OwnerUserID != ownerID {
 		return nil, gorm.ErrRecordNotFound
 	}
@@ -390,7 +395,7 @@ func ConnectionStatus(userID int, server *model.MCPServer) (ServerView, error) {
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		row = nil
 	} else if err != nil {
-		return ServerView{}, err
+		return ServerView{}, DatabaseUnavailable()
 	}
 	return serverView(server, row, base), nil
 }

@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"strconv"
 	"strings"
@@ -35,11 +36,17 @@ func integrationForKey(user *model.User, token *model.Token) (*IntegrationIdenti
 	denied := fail(403, "API key access is denied.")
 	var bindings []model.UserOAuthBinding
 	err := model.DB.Where("user_id = ? AND model_token_id = ?", user.Id, token.Id).Limit(2).Find(&bindings).Error
-	if err != nil || len(bindings) != 1 || bindings[0].ProviderUserId == "" {
+	if err != nil {
+		return nil, DatabaseUnavailable()
+	}
+	if len(bindings) != 1 || bindings[0].ProviderUserId == "" {
 		return nil, denied
 	}
 	binding := bindings[0]
 	provider, err := model.GetCustomOAuthProviderById(binding.ProviderId)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, DatabaseUnavailable()
+	}
 	if err != nil || !provider.Enabled || provider.UserIdField != "sub" || provider.WellKnown == "" || provider.AccessPolicy != "" {
 		return nil, denied
 	}
@@ -117,14 +124,20 @@ func NewIntegrationRequest(c *gin.Context, input AuthorizationInput) (*Integrati
 
 	token, err := model.ResolveIntegrationCredential(input.ProviderID, input.Issuer, input.Subject)
 	if err != nil {
-		return nil, denied
+		if errors.Is(err, model.ErrIntegrationCredentialDenied) || errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, denied
+		}
+		return nil, DatabaseUnavailable()
 	}
 	user, key, err := gatewayPrincipal(c.Request.Context(), c.ClientIP(), token.Key)
 	if err != nil {
 		return nil, err
 	}
 	identity, err := integrationForKey(user, key)
-	if err != nil || identity.TokenID != token.Id || identity.ProviderID != input.ProviderID ||
+	if err != nil {
+		return nil, err
+	}
+	if identity.TokenID != token.Id || identity.ProviderID != input.ProviderID ||
 		identity.SubjectHash != model.AccessTokenFingerprint(input.Subject) ||
 		identity.IssuerHash != model.AccessTokenFingerprint(strings.TrimRight(input.Issuer, "/")+"/.well-known/openid-configuration") {
 		return nil, denied
@@ -141,10 +154,16 @@ func (request *IntegrationRequest) validateConsent() error {
 	denied := fail(403, "API key access is denied.")
 	if request.PATID > 0 {
 		pat, err := model.GetUserAccessToken(request.AdminID, request.PATID)
+		if err != nil && !errors.Is(err, model.ErrAccessTokenNotFound) {
+			return DatabaseUnavailable()
+		}
 		if err != nil || pat.Expired(common.GetTimestamp()) || !service.AccessTokenScopeGranted(pat.GetScopes(), service.ModelCredentialAccessTokenScope) {
 			return denied
 		}
 		admin, err := model.GetUserById(request.AdminID, false)
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return DatabaseUnavailable()
+		}
 		if err != nil || admin.Role != common.RoleRootUser || admin.Status != common.UserStatusEnabled {
 			return denied
 		}
@@ -153,15 +172,24 @@ func (request *IntegrationRequest) validateConsent() error {
 	}
 	identity := request.Identity
 	key, err := model.GetTokenByIds(identity.TokenID, identity.UserID)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return DatabaseUnavailable()
+	}
 	if err != nil || !gatewayKeyActive(key) {
 		return fail(401, "A valid API key is required.")
 	}
 	user, err := model.GetUserById(identity.UserID, false)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return DatabaseUnavailable()
+	}
 	if err != nil || user.Status != common.UserStatusEnabled {
 		return denied
 	}
 	current, err := integrationForKey(user, key)
-	if err != nil || *current != identity {
+	if err != nil {
+		return err
+	}
+	if *current != identity {
 		return denied
 	}
 	return nil
@@ -184,6 +212,9 @@ func (request *IntegrationRequest) AuthorizationURL() (string, error) {
 		return "", fail(503, "Configure the MCP public HTTPS origin.")
 	}
 	server, err := model.GetMCPServerForUser(request.ServerID, request.Identity.UserID)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", DatabaseUnavailable()
+	}
 	if err != nil || !server.Enabled {
 		return "", fail(404, "MCP server is unavailable.")
 	}
@@ -215,14 +246,24 @@ func IntegrationConsent(ticket string, identity model.AuthSessionIdentity, consu
 	match := model.AuthFlowMatch{Purpose: requestPurpose, UserId: identity.UserID}
 	flow, err := model.GetAuthFlow(ticket, match)
 	var req IntegrationRequest
+	if err != nil && !errors.Is(err, model.ErrAuthFlowInvalid) && !errors.Is(err, model.ErrAuthFlowConsumed) && !errors.Is(err, model.ErrAuthFlowExpired) {
+		return nil, nil, DatabaseUnavailable()
+	}
 	if err != nil || open(flow.Payload, requestPurpose, &req) != nil || req.Identity.UserID != identity.UserID || flow.Provider != IntegrationApp {
 		return nil, nil, invalid
 	}
 	err = req.validateConsent()
 	if err != nil {
+		var failure *Failure
+		if errors.As(err, &failure) && failure.Status == 503 {
+			return nil, nil, err
+		}
 		return nil, nil, invalid
 	}
 	server, err := model.GetMCPServerForUser(req.ServerID, identity.UserID)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil, DatabaseUnavailable()
+	}
 	if err != nil || !server.Enabled || server.Revision != req.Revision {
 		return nil, nil, invalid
 	}

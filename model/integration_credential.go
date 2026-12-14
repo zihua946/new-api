@@ -11,12 +11,14 @@ import (
 	"gorm.io/gorm"
 )
 
+var ErrIntegrationCredentialDenied = errors.New("integration credential denied")
+
 // ResolveIntegrationCredential is for a trusted platform which has already
 // authenticated the external subject. It never accepts a payer or a native user ID.
 // The OAuth binding and Token stay authoritative in this database.
 func ResolveIntegrationCredential(providerID int, issuer, subject string, displayNames ...string) (*Token, error) {
 	if providerID <= 0 || subject == "" || len(subject) > 256 || issuer == "" {
-		return nil, errors.New("invalid identity")
+		return nil, fmt.Errorf("%w: invalid identity", ErrIntegrationCredentialDenied)
 	}
 	displayName := ""
 	if len(displayNames) > 0 {
@@ -29,7 +31,7 @@ func ResolveIntegrationCredential(providerID int, issuer, subject string, displa
 			return err
 		}
 		if provider.AccessPolicy != "" || !provider.Enabled || provider.WellKnown != strings.TrimRight(issuer, "/")+"/.well-known/openid-configuration" || provider.UserIdField != "sub" {
-			return errors.New("provider mismatch")
+			return fmt.Errorf("%w: provider mismatch", ErrIntegrationCredentialDenied)
 		}
 		var binding UserOAuthBinding
 		query := func(db *gorm.DB) *gorm.DB {
@@ -43,7 +45,7 @@ func ResolveIntegrationCredential(providerID int, issuer, subject string, displa
 				return err
 			}
 			if provider.AccessPolicy != "" || !provider.Enabled || provider.WellKnown != strings.TrimRight(issuer, "/")+"/.well-known/openid-configuration" || provider.UserIdField != "sub" {
-				return errors.New("provider unavailable")
+				return fmt.Errorf("%w: provider unavailable", ErrIntegrationCredentialDenied)
 			}
 			err = query(lockForUpdate(tx)).First(&binding).Error
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -67,21 +69,21 @@ func ResolveIntegrationCredential(providerID int, issuer, subject string, displa
 		}
 		// Fail closed under case-insensitive database collations; never alias subjects.
 		if binding.ProviderUserId != subject {
-			return errors.New("identity mismatch")
+			return fmt.Errorf("%w: identity mismatch", ErrIntegrationCredentialDenied)
 		}
 		var user User
 		if err = lockForUpdate(tx).First(&user, binding.UserId).Error; err != nil {
 			return err
 		}
 		if user.Status != common.UserStatusEnabled {
-			return errors.New("user disabled")
+			return fmt.Errorf("%w: user disabled", ErrIntegrationCredentialDenied)
 		}
 		// Refresh under the user lock to see a concurrent first Token creation.
 		if err = lockForUpdate(tx).First(&binding, binding.Id).Error; err != nil {
 			return err
 		}
 		if binding.ProviderUserId != subject {
-			return errors.New("identity changed")
+			return fmt.Errorf("%w: identity changed", ErrIntegrationCredentialDenied)
 		}
 		if displayName != "" && displayName != user.DisplayName {
 			if err = tx.Model(&user).Update("display_name", displayName).Error; err != nil {
@@ -94,7 +96,7 @@ func ResolveIntegrationCredential(providerID int, issuer, subject string, displa
 				return err
 			}
 			if count >= int64(operation_setting.GetMaxUserTokens()) {
-				return errors.New("token limit")
+				return fmt.Errorf("%w: token limit", ErrIntegrationCredentialDenied)
 			}
 			key, err := common.GenerateKey()
 			if err != nil {
@@ -110,7 +112,7 @@ func ResolveIntegrationCredential(providerID int, issuer, subject string, displa
 			return err
 		}
 		if result.UserId != user.Id || result.Status != common.TokenStatusEnabled || (result.ExpiredTime != -1 && result.ExpiredTime <= common.GetTimestamp()) {
-			return errors.New("token unavailable")
+			return fmt.Errorf("%w: token unavailable", ErrIntegrationCredentialDenied)
 		}
 		return nil
 	})

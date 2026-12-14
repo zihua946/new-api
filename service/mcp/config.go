@@ -28,6 +28,11 @@ type Failure struct {
 func (e *Failure) Error() string            { return e.Message }
 func fail(status int, message string) error { return &Failure{Status: status, Message: message} }
 
+// DatabaseUnavailable distinguishes a failed lookup from a revoked credential.
+func DatabaseUnavailable() *Failure {
+	return &Failure{Status: 503, Message: databaseError, RetryAfter: 2}
+}
+
 func Enabled() bool { return os.Getenv("MCP_ENABLED") == "true" }
 
 func PublicURL() (string, error) {

@@ -297,7 +297,7 @@ func UpdateMCPConnection(row *MCPUserConnection, updates map[string]any) error {
 
 // A refresh replaces the grant without changing the MCP session revision.
 // Only the rejected grant may be cleared, and never while it is being rotated.
-func RecordMCPAuthorizationChallenge(row *MCPUserConnection, challengeCipher string) error {
+func RecordMCPAuthorizationChallenge(row *MCPUserConnection, challengeCipher string, upgrade bool) error {
 	now := time.Now().Unix()
 	query := DB.Where("enabled = ?", true)
 	if row.GrantCipher != "" {
@@ -306,11 +306,25 @@ func RecordMCPAuthorizationChallenge(row *MCPUserConnection, challengeCipher str
 	} else {
 		query = query.Where("grant_cipher = ? OR grant_cipher IS NULL", "")
 	}
+	if upgrade {
+		// A new permission is needed for one operation. Keep existing sessions
+		// and the current grant available until the user approves the change.
+		return updateMCPConnection(query, row, map[string]any{"challenge_cipher": challengeCipher})
+	}
 	return updateMCPConnection(query, row, map[string]any{
 		"enabled": false, "auth_status": "oauth", "challenge_cipher": challengeCipher,
 		"grant_cipher": "", "revision": uuid.NewString(), "refresh_claim": "", "refresh_until": 0,
 		"checked_at": now, "check_error": "MCP connection check failed.",
 	})
+}
+
+// A scope upgrade must still refer to the same pending request. Refreshing
+// the old grant is allowed, but a pause, disconnect or newer flow supersedes it.
+func UpdateMCPScopeUpgrade(row *MCPUserConnection, updates map[string]any) error {
+	if row.ChallengeCipher == "" || row.GrantCipher == "" {
+		return ErrMCPConflict
+	}
+	return updateMCPConnection(DB.Where("challenge_cipher = ? AND grant_cipher <> ?", row.ChallengeCipher, ""), row, updates)
 }
 
 // Guard connection and server revisions in the same write, without holding a

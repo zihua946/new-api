@@ -33,7 +33,7 @@ func (a gatewayAccess) revalidate(ctx context.Context, matchGrant bool) (*model.
 	}
 	server, current, err := model.GetMCPGatewayConnection(ctx, row.UserID, row.ServerID)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, fail(503, databaseError)
+		return nil, DatabaseUnavailable()
 	}
 	if err != nil || !server.Enabled || server.Revision != row.ServerRevision || !current.Enabled ||
 		current.ID != row.ID || current.Revision != row.Revision || current.ServerRevision != server.Revision {

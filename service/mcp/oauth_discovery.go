@@ -101,9 +101,10 @@ func bearerParameters(values []string) map[string]string {
 
 // Runtime challenges are kept per connection, not in the shared server config.
 type oauthChallenge struct {
-	Metadata string
-	Scope    string
-	stepUp   bool
+	Metadata     string
+	Scope        string
+	stepUp       bool
+	invalidToken bool
 	// Only carry previously requested scopes through re-discovery of the same
 	// issuer and resource. The envelope is bound to one connection and revision.
 	PreviousScopes string `json:",omitempty"`
@@ -124,14 +125,16 @@ func authorizationChallenge(status int, headers http.Header) *oauthChallenge {
 		return nil
 	}
 	params := bearerParameters(values)
-	// A generic 403 may be a business permission denial, not an OAuth challenge.
-	if status == http.StatusForbidden && params["error"] != "insufficient_scope" {
+	// An HTTP denial alone is not evidence that a saved OAuth grant was rejected.
+	stepUp := params["error"] == "insufficient_scope"
+	invalidToken := status == http.StatusUnauthorized && params["error"] == "invalid_token"
+	if !stepUp && !invalidToken && (status != http.StatusUnauthorized || params["error"] != "" || params["resource_metadata"] == "" && params["scope"] == "") {
 		return nil
 	}
 	if len(params["resource_metadata"]) > 4096 || len(params["scope"]) > 8192 || strings.ContainsAny(params["scope"], "\r\n\t") {
 		return nil
 	}
-	return &oauthChallenge{Metadata: params["resource_metadata"], Scope: params["scope"], stepUp: params["error"] == "insufficient_scope"}
+	return &oauthChallenge{Metadata: params["resource_metadata"], Scope: params["scope"], stepUp: stepUp, invalidToken: invalidToken}
 }
 
 func scopeUnion(previous, required string) string {
@@ -147,7 +150,11 @@ func scopeUnion(previous, required string) string {
 }
 
 func requireReauthorization(row *model.MCPUserConnection, challenge *oauthChallenge) error {
-	if challenge.stepUp && row.GrantCipher != "" {
+	upgrade := challenge.stepUp && row.GrantCipher != ""
+	if row.GrantCipher != "" && !upgrade && !challenge.invalidToken {
+		return fail(http.StatusForbidden, "MCP upstream access denied.")
+	}
+	if upgrade {
 		var grant OAuthGrant
 		if err := open(row.GrantCipher, "grant:"+row.ID, &grant); err != nil {
 			return err
@@ -156,7 +163,7 @@ func requireReauthorization(row *model.MCPUserConnection, challenge *oauthChalle
 		union := scopeUnion(previous, challenge.Scope)
 		// A repeated challenge cannot be satisfied by requesting the same
 		// permissions again. Leave other authorized tools usable.
-		if len(union) > 8192 || challenge.Scope != "" && union == previous {
+		if len(union) > 8192 || union == previous {
 			return fail(http.StatusForbidden, "MCP upstream access denied.")
 		}
 		challenge.PreviousScopes = previous
@@ -166,7 +173,7 @@ func requireReauthorization(row *model.MCPUserConnection, challenge *oauthChalle
 	if err != nil {
 		return err
 	}
-	if err = model.RecordMCPAuthorizationChallenge(row, encrypted); err != nil {
+	if err = model.RecordMCPAuthorizationChallenge(row, encrypted, upgrade); err != nil {
 		return err
 	}
 	return fail(http.StatusForbidden, "Authorize this MCP server again.")
@@ -190,16 +197,19 @@ func discover(ctx context.Context, server *model.MCPServer, challenge *oauthChal
 		}
 	}
 	headers.Set("Mcp-Protocol-Version", modernProtocolVersion)
-	headers.Set("Mcp-Method", "server/discover")
 	client := httpClient(time.Duration(server.Timeout) * time.Second)
-	responseHeaders, reply, probeErr := probeCall(ctx, client, server.URL, headers, `{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"new-api","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}}}`)
+	responseHeaders, reply, probeErr := probeCall(ctx, client, server.URL, headers, "server/discover")
 	var failure *Failure
 	legacy := errors.As(probeErr, &failure) && (failure.Status == 400 || failure.Status == 404 || failure.Status == 405) ||
 		reply != nil && reply.Error != nil && reply.Error.Code == -32601
+	if !legacy && probeErr != nil && reply != nil {
+		// A recognized modern error is a protocol failure, not a request
+		// for OAuth discovery or a reason to send a legacy initialize.
+		return nil, false, probeErr
+	}
 	if legacy {
 		headers.Set("Mcp-Protocol-Version", "2025-11-25")
-		headers.Set("Mcp-Method", "initialize")
-		responseHeaders, _, probeErr = probeCall(ctx, client, server.URL, headers, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"new-api","version":"1"}}}`)
+		responseHeaders, _, probeErr = probeCall(ctx, client, server.URL, headers, "initialize")
 		if session := responseHeaders.Get("Mcp-Session-Id"); session != "" && len(session) <= 4096 {
 			request, requestErr := http.NewRequestWithContext(ctx, http.MethodDelete, server.URL, nil)
 			if requestErr == nil {
@@ -214,7 +224,8 @@ func discover(ctx context.Context, server *model.MCPServer, challenge *oauthChal
 	}
 	if probeErr == nil && server.AuthMode == "auto" && challenge == nil {
 		if !legacy {
-			return nil, false, reply.validateDiscovery()
+			_, err = reply.discoveryHasTools()
+			return nil, false, err
 		}
 		return nil, false, nil
 	}

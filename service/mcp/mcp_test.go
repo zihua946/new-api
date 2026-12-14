@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -169,6 +170,9 @@ func mockUpstream(t *testing.T) *upstream {
 			if up.RejectAccess.Load() || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer upstream-") {
 				w.Header().Set("WWW-Authenticate", `Basic realm="unused", Bearer realm="mcp", resource_metadata="`+up.URL+`/.well-known/oauth-protected-resource/mcp", scope="user"`)
 				status := http.StatusUnauthorized
+				if up.RejectAccess.Load() {
+					w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token", scope="user"`)
+				}
 				if up.AnonymousHandshake {
 					status = up.ToolAuthStatus
 					w.Header().Set("WWW-Authenticate", up.ToolChallenge)
@@ -2150,6 +2154,7 @@ func TestMCPCheckNegotiatesJSONAndSSEAndRejectsInvalidResponses(t *testing.T) {
 					return
 				}
 				var request struct {
+					ID     int    `json:"id"`
 					Method string `json:"method"`
 					Params struct {
 						Name string `json:"name"`
@@ -2165,7 +2170,7 @@ func TestMCPCheckNegotiatesJSONAndSSEAndRejectsInvalidResponses(t *testing.T) {
 						fmt.Fprint(w, "<html>not MCP</html>")
 						return
 					}
-					id := 1
+					id := request.ID
 					if format == "wrong-id" {
 						id = 2
 					}
@@ -2186,7 +2191,16 @@ func TestMCPCheckNegotiatesJSONAndSSEAndRejectsInvalidResponses(t *testing.T) {
 					fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"tool-result"}]}}`)
 				case "tools/list":
 					assert.Equal(t, "probe-session", r.Header.Get("Mcp-Session-Id"))
-					fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}`)
+					if r.Header.Get("Mcp-Protocol-Version") != "" {
+						assert.NotEqual(t, 1, request.ID, "the session already used 1 for initialize")
+					}
+					body := fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"result":{"tools":[]}}`, request.ID)
+					if format == "sse" {
+						w.Header().Set("Content-Type", "text/event-stream")
+						fmt.Fprintf(w, "data: %s\n\n", body)
+						return
+					}
+					fmt.Fprint(w, body)
 				default:
 					w.WriteHeader(http.StatusNotFound)
 				}
@@ -2241,6 +2255,7 @@ func TestMCPModernDiscoveryCheck(t *testing.T) {
 		status       int
 	}{
 		{"metadata", `{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"example","version":"1"}}}`, 200},
+		{"protected tools", `{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{}}}`, 403},
 		{"optional metadata", `{"supportedVersions":["2026-07-28"],"capabilities":{}}`, 200},
 		{"unsupported version", `{"supportedVersions":["2025-11-25"],"capabilities":{}}`, 422},
 		{"missing versions", `{"serverInfo":{"name":"legacy"},"capabilities":{}}`, 502},
@@ -2248,6 +2263,7 @@ func TestMCPModernDiscoveryCheck(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			user, identity := fixture(t)
+			var lists atomic.Int32
 			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.Header.Get("Mcp-Method") {
 				case "initialize":
@@ -2256,6 +2272,27 @@ func TestMCPModernDiscoveryCheck(t *testing.T) {
 					assert.Equal(t, "2026-07-28", r.Header.Get("Mcp-Protocol-Version"))
 					w.Header().Set("Content-Type", "application/json")
 					fmt.Fprintf(w, `{"jsonrpc":"2.0","id":1,"result":%s}`, tc.result)
+				case "tools/list":
+					lists.Add(1)
+					assert.Equal(t, "2026-07-28", r.Header.Get("Mcp-Protocol-Version"))
+					var request struct {
+						ID     int
+						Method string
+						Params struct {
+							Meta map[string]any `json:"_meta"`
+						}
+					}
+					if !assert.NoError(t, common.DecodeJson(r.Body, &request)) {
+						return
+					}
+					assert.Equal(t, "tools/list", request.Method)
+					assert.Equal(t, "2026-07-28", request.Params.Meta["io.modelcontextprotocol/protocolVersion"])
+					if tc.status == 403 {
+						w.Header().Set("WWW-Authenticate", `Bearer scope="tools:read"`)
+						w.WriteHeader(401)
+						return
+					}
+					fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%d,"result":{"tools":[]}}`, request.ID)
 				default:
 					t.Errorf("unexpected probe %s", r.Header.Get("Mcp-Method"))
 					w.WriteHeader(http.StatusMethodNotAllowed)
@@ -2263,7 +2300,7 @@ func TestMCPModernDiscoveryCheck(t *testing.T) {
 			}))
 			t.Cleanup(up.Close)
 			mode := "none"
-			if tc.status == http.StatusOK {
+			if tc.status == http.StatusOK || tc.status == 403 {
 				mode = "auto"
 			}
 			server := addServer(t, up.URL, mode)
@@ -2272,6 +2309,14 @@ func TestMCPModernDiscoveryCheck(t *testing.T) {
 			err = mcp.CheckConnection(t.Context(), server.ID, identity.AuthSessionIdentity)
 			view, readErr := mcp.ConnectionStatus(user.Id, server)
 			require.NoError(t, readErr)
+			if strings.Contains(tc.result, `"tools"`) {
+				assert.EqualValues(t, 1, lists.Load())
+			} else {
+				assert.Zero(t, lists.Load())
+			}
+			if tc.status == 403 {
+				assert.Equal(t, "unauthorized", view.AuthorizationStatus)
+			}
 			if tc.status == http.StatusOK {
 				require.NoError(t, err)
 				assert.Equal(t, "ok", view.CheckStatus)
@@ -3362,18 +3407,26 @@ func TestMCPBusinessDenialPreservesGrantDuringCheck(t *testing.T) {
 	before, err := model.GetMCPConnection(user.Id, s.ID)
 	require.NoError(t, err)
 	up.AnonymousHandshake = true
-	up.ToolAuthStatus = 403
+
 	up.RejectAccess.Store(true)
 	engine, key := gateway(t, user.Id)
-	resp := invoke(engine, s.ID, key, "tools/list", "")
-	require.Equal(t, 403, resp.Code)
-	assert.Contains(t, resp.Body.String(), "MCP_UPSTREAM_FORBIDDEN")
-	require.Error(t, mcp.CheckConnection(context.Background(), s.ID, identity.AuthSessionIdentity))
-	after, err := model.GetMCPConnection(user.Id, s.ID)
-	require.NoError(t, err)
-	assert.True(t, after.Enabled)
-	assert.NotEmpty(t, after.CheckError)
-	assert.Equal(t, before.GrantCipher, after.GrantCipher)
+	for _, tc := range []struct {
+		status    int
+		challenge string
+	}{
+		{403, ""}, {401, ""}, {401, `Basic realm="maintenance"`}, {401, `Bearer realm="mcp", scope="user"`}, {403, `Bearer error="insufficient_scope"`},
+	} {
+		up.ToolAuthStatus, up.ToolChallenge = tc.status, tc.challenge
+		resp := invoke(engine, s.ID, key, "tools/list", "")
+		require.Equal(t, 403, resp.Code)
+		assert.Contains(t, resp.Body.String(), "MCP_UPSTREAM_FORBIDDEN")
+		require.Error(t, mcp.CheckConnection(context.Background(), s.ID, identity.AuthSessionIdentity))
+		after, err := model.GetMCPConnection(user.Id, s.ID)
+		require.NoError(t, err)
+		assert.True(t, after.Enabled)
+		assert.Empty(t, after.ChallengeCipher)
+		assert.Equal(t, before.GrantCipher, after.GrantCipher)
+	}
 }
 
 func TestMCPGatewayConnectionReuseAndCallLogs(t *testing.T) {
@@ -3672,4 +3725,94 @@ func TestMCPStreamIdleTimeoutAndSessionDelete(t *testing.T) {
 		}
 	}
 	assert.Equal(t, http.StatusAccepted, invoke(engine, server.ID, key, "subscriptions/listen", "").Code)
+}
+
+func TestMCPModernErrorsDoNotStartLegacyOrOAuthDiscovery(t *testing.T) {
+	for _, tc := range []struct{ code, status int }{
+		{-32020, 502}, {-32021, 502}, {-32022, 422},
+	} {
+		t.Run(strconv.Itoa(tc.code), func(t *testing.T) {
+			_, identity := fixture(t)
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "server/discover", r.Header.Get("Mcp-Method"))
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(400)
+				fmt.Fprintf(w, `{"jsonrpc":"2.0","id":1,"error":{"code":%d,"message":"upstream detail"}}`, tc.code)
+			}))
+			t.Cleanup(up.Close)
+			server := addServer(t, up.URL, "auto")
+			_, err := mcp.StartConnection(t.Context(), server.ID, identity.AuthSessionIdentity)
+			var failure *mcp.Failure
+			require.ErrorAs(t, err, &failure)
+			assert.Equal(t, tc.status, failure.Status)
+			assert.NotContains(t, failure.Message, "upstream detail")
+		})
+	}
+}
+
+func TestMCPScopeUpgradeRetainsExistingAccessUntilCompletion(t *testing.T) {
+	user, identity := fixture(t)
+	up := mockUpstream(t)
+	server := addServer(t, up.Resource, "oauth")
+	complete(t, server, start(t, server, identity, up), up)
+	engine, key := gateway(t, user.Id)
+	session := invoke(engine, server.ID, key, "initialize", "").Header().Get("Mcp-Session-Id")
+	require.NotEmpty(t, session)
+	up.AnonymousHandshake, up.ToolAuthStatus = true, 403
+	up.ToolChallenge = `Bearer error="insufficient_scope", resource_metadata="` + up.URL + `/protected-tools", scope="write"`
+	up.RejectAccess.Store(true)
+	res := invoke(engine, server.ID, key, "tools/call", session)
+	require.Equal(t, 403, res.Code)
+	assert.Contains(t, res.Body.String(), "MCP_AUTHORIZATION_REQUIRED")
+	up.RejectAccess.Store(false)
+	view, err := mcp.ConnectionStatus(user.Id, server)
+	require.NoError(t, err)
+	assert.Equal(t, "connected", view.Status)
+	assert.True(t, view.ScopeUpgradeRequired)
+	cancelled := start(t, server, identity, up)
+	assert.Equal(t, 200, invoke(engine, server.ID, key, "tools/list", session).Code)
+	_, err = mcp.CompleteConnection(t.Context(), server.ID, cancelled.State, cancelled.Cookie, "", up.URL, "access_denied")
+	require.Error(t, err)
+	_, err = mcp.CompleteConnection(t.Context(), server.ID, cancelled.State, cancelled.Cookie, "code", up.URL, "")
+	require.Error(t, err)
+	assert.Equal(t, 200, invoke(engine, server.ID, key, "tools/list", session).Code)
+
+	first := start(t, server, identity, up)
+	next := start(t, server, identity, up)
+	_, err = mcp.CompleteConnection(t.Context(), server.ID, first.State, first.Cookie, "code", up.URL, "")
+	require.ErrorIs(t, err, model.ErrMCPConflict)
+	assert.EqualValues(t, 1, up.Exchanges.Load())
+	complete(t, server, next, up)
+	view, err = mcp.ConnectionStatus(user.Id, server)
+	require.NoError(t, err)
+	assert.False(t, view.ScopeUpgradeRequired)
+	assert.Equal(t, 404, invoke(engine, server.ID, key, "tools/list", session).Code)
+	assert.Equal(t, 200, invoke(engine, server.ID, key, "tools/list", "").Code)
+}
+
+func TestMCPManagementReadOutage(t *testing.T) {
+	p := partner(t)
+	server := addServer(t, "https://example.org/mcp", "none")
+	path := partnerBase + "/connections/" + server.ID
+	p.request("GET", path, p.key, "", 200)
+	var blocked string
+	require.NoError(t, model.DB.Callback().Query().Before("gorm:query").Register("management_read_failure", func(db *gorm.DB) {
+		if db.Statement.Table == blocked {
+			db.AddError(errors.New("temporary database read failure"))
+		}
+	}))
+	for _, table := range []string{"tokens", "user_oauth_bindings", "custom_oauth_providers", "mcp_servers", "mcp_user_connections"} {
+		blocked = table
+		resp := p.request("GET", path, p.key, "", 503)
+		assert.Contains(t, resp.Body.String(), "MCP_DATABASE_UNAVAILABLE")
+		assert.NotContains(t, resp.Body.String(), "temporary database read failure")
+		assert.Equal(t, "2", resp.Header().Get("Retry-After"))
+	}
+	blocked = "custom_oauth_providers"
+	p.request("POST", path+"/authorize", p.admin, partnerAuthorization, 503)
+	blocked = ""
+	p.request("GET", path, p.key, "", 200)
+	p.request("GET", partnerBase+"/connections/missing1", p.key, "", 404)
+	require.NoError(t, model.DB.Where("user_id = ?", p.user.Id).Delete(&model.UserOAuthBinding{}).Error)
+	p.request("GET", path, p.key, "", 403)
 }

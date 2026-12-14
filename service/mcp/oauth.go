@@ -67,6 +67,7 @@ func (grant *OAuthGrant) state(now time.Time) oauthGrantState {
 
 type oauthFlow struct {
 	Integration        *IntegrationRequest
+	UpgradeHash        string `json:",omitempty"`
 	ConnectionRevision string
 	ServerRevision     string
 	Authorization      model.AuthFlowAuthorization
@@ -99,6 +100,9 @@ func startConnection(ctx context.Context, serverID string, identity model.AuthSe
 		return nil, err
 	}
 	server, err := model.GetMCPServerForUser(serverID, identity.UserID)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, DatabaseUnavailable()
+	}
 	if err != nil || !server.Enabled {
 		return nil, fail(404, "MCP server is unavailable.")
 	}
@@ -124,7 +128,7 @@ func startConnection(ctx context.Context, serverID string, identity model.AuthSe
 	}
 	// Resume an unchanged saved grant before discovery or client management.
 	// Token refresh remains in connectionToken, shared by checks and gateway calls.
-	if challenge == nil && membership.ServerRevision == server.Revision && membership.GrantCipher != "" {
+	if (challenge == nil || !membership.Enabled) && membership.ServerRevision == server.Revision && membership.GrantCipher != "" {
 		var grant OAuthGrant
 		if open(membership.GrantCipher, "grant:"+membership.ID, &grant) == nil && grant.state(time.Now()) != grantReauthorizationRequired {
 			if err = service.ValidateStepUpIdentity(identity); err != nil {
@@ -170,15 +174,32 @@ func startConnection(ctx context.Context, serverID string, identity model.AuthSe
 	}
 	row := current
 	row.ServerRevision = server.Revision
-	revision := uuid.NewString()
-	challengeCipher := ""
-	if challenge != nil {
-		challengeCipher = membership.ChallengeCipher
+	upgradeHash := ""
+	if challenge != nil && membership.GrantCipher != "" && server.Revision == previousServerRevision {
+		if current.ChallengeCipher != membership.ChallengeCipher || current.GrantCipher == "" {
+			return nil, model.ErrMCPConflict
+		}
+		// Resealing gives this attempt a unique identity without rotating the
+		// connection revision or invalidating sessions using the old grant.
+		pending, sealErr := seal(challenge, "challenge:"+row.ID)
+		if sealErr != nil {
+			return nil, sealErr
+		}
+		if err = model.UpdateMCPScopeUpgrade(row, map[string]any{"challenge_cipher": pending}); err != nil {
+			return nil, err
+		}
+		upgradeHash = model.AccessTokenFingerprint(pending)
+	} else {
+		revision := uuid.NewString()
+		challengeCipher := ""
+		if challenge != nil {
+			challengeCipher = membership.ChallengeCipher
+		}
+		if err = model.UpdateMCPConnection(row, map[string]any{"server_revision": server.Revision, "revision": revision, "enabled": false, "grant_cipher": "", "refresh_claim": "", "refresh_until": 0, "auth_status": "oauth", "challenge_cipher": challengeCipher, "checked_at": 0, "check_error": ""}); err != nil {
+			return nil, err
+		}
+		row.Revision = revision
 	}
-	if err = model.UpdateMCPConnection(row, map[string]any{"server_revision": server.Revision, "revision": revision, "enabled": false, "grant_cipher": "", "refresh_claim": "", "refresh_until": 0, "auth_status": "oauth", "challenge_cipher": challengeCipher, "checked_at": 0, "check_error": ""}); err != nil {
-		return nil, err
-	}
-	row.Revision = revision
 	membership = row
 	if !oauthRequired {
 		err = model.UpdateMCPConnection(row, map[string]any{"enabled": true, "auth_status": "none"})
@@ -192,6 +213,7 @@ func startConnection(ctx context.Context, serverID string, identity model.AuthSe
 	cookie := base64.RawURLEncoding.EncodeToString(cookieBytes)
 	hash := sha256.Sum256([]byte(cookie))
 	flow := oauthFlow{Integration: integration, ConnectionRevision: row.Revision, ServerRevision: row.ServerRevision, Authorization: model.AuthFlowAuthorization{AuthSessionIdentity: identity}, Meta: *meta, Client: *client, Verifier: verifier, CookieHash: base64.RawURLEncoding.EncodeToString(hash[:])}
+	flow.UpgradeHash = upgradeHash
 	payload, err := seal(flow, "flow:"+server.ID)
 	if err != nil {
 		return nil, err
@@ -264,6 +286,9 @@ func CompleteConnection(ctx context.Context, serverID, state, cookie, code, issu
 	if err != nil || current.Revision != flow.ConnectionRevision {
 		return result, model.ErrMCPConflict
 	}
+	if flow.UpgradeHash != "" && (current.GrantCipher == "" || model.AccessTokenFingerprint(current.ChallengeCipher) != flow.UpgradeHash) {
+		return result, model.ErrMCPConflict
+	}
 	callback, err := CallbackURL(serverID)
 	if err != nil {
 		return result, err
@@ -288,7 +313,13 @@ func CompleteConnection(ctx context.Context, serverID, state, cookie, code, issu
 	if err != nil {
 		return result, err
 	}
-	err = model.UpdateMCPConnection(current, map[string]any{"enabled": true, "grant_cipher": encrypted, "challenge_cipher": "", "auth_status": "oauth", "checked_at": 0, "check_error": ""})
+	updates := map[string]any{"enabled": true, "grant_cipher": encrypted, "challenge_cipher": "", "auth_status": "oauth", "checked_at": 0, "check_error": ""}
+	if flow.UpgradeHash != "" {
+		updates["revision"] = uuid.NewString()
+		updates["refresh_claim"], updates["refresh_until"] = "", 0
+		return result, model.UpdateMCPScopeUpgrade(current, updates)
+	}
+	err = model.UpdateMCPConnection(current, updates)
 	return result, err
 }
 
@@ -389,7 +420,7 @@ func refreshGrant(row model.MCPUserConnection) (any, error) {
 	defer cancel()
 	server, current, err := model.GetMCPGatewayConnection(ctx, row.UserID, row.ServerID)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, fail(503, databaseError)
+		return nil, DatabaseUnavailable()
 	}
 	if err != nil || !server.Enabled || server.Revision != row.ServerRevision || !current.Enabled ||
 		current.ID != row.ID || current.Revision != row.Revision || current.ServerRevision != server.Revision {
