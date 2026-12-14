@@ -10,7 +10,21 @@
 - 用户确认使用现有 RDS 中的独立数据库 zhicui_api，并复用 Casdoor 现有数据库账号凭证。连接信息在服务器内读取，不写入版本库；不操作 Casdoor 的表。
 - runtime.env 中 SQL_DSN 已指向 zhicui_api。SESSION_SECRET / CRYPTO_SECRET 应保持稳定，并纳入密钥备份。
 
-## 按提交部署（当前脚本）
+## 双实例发布前打包
+
+主实例和灰度实例共用一个镜像。打包使用 `Dockerfile.cached` 的 `release` 阶段，直接复制已编译的 Linux 二进制。它和源码构建共用按 SHA256 摘要固定的 Alpine 3.24.4 运行环境，包含 CA 证书和时区数据。每次打包只添加当前版本的程序，旧镜像单独保留供回滚。
+
+在有发布目标提交和本脚本的仓库中执行以下命令。二进制需适配目标架构，使用 `CGO_ENABLED=0` 编译，`--version` 输出提交号前 9 位。选择独立的新标签，保留运行中的旧标签。
+
+```bash
+deploy/production/build-image.sh be385b720c10 /path/to/new-api knowyet-new-api:be385b720c10-alpine3.24.4
+```
+
+脚本只把二进制和对应提交的许可证文件放入临时构建目录。镜像记录完整提交、版本号和二进制 SHA256。版本验证通过后，脚本在本机打标签并输出镜像 ID。它不会推送镜像或操作运行中的服务。
+
+发布时将同一个镜像交给现有灰度发布流程，先验证灰度实例，再切换主实例。检查两个容器的镜像 ID、健康状态和 `/api/status` 版本。以下 `deploy.sh` 只更新主 Compose 项目的 `new-api` 服务，不负责灰度切换。
+
+## 按提交部署单实例（deploy.sh）
 
 在本地仓库运行，提交必须已推送到 GitHub，且在本地可解析。必须明确传入提交 hash（支持 7～40 位），不接受分支名或标签：
 
@@ -54,7 +68,7 @@ Compose 启动参数、数据库及 Redis 操作范围未改变。已有历史�
 
 ## 构建与运行
 
-生产部署使用 `Dockerfile.cached`，基础镜像为 node:20.20.1-alpine / golang:1.25.8-alpine / alpine，Bun 固定 1.4.0，依赖沿用锁文件。使用 Docker 默认 builder 的 BuildKit，以复用本机镜像和持久缓存；不创建独立 builder。`--pull=false` 不强制更新基础镜像，但缺失镜像仍需要联网获取。实际构建完整 web/dist。
+`Dockerfile.cached` 默认构建 `source` 阶段，使用 node:20.20.1-alpine、golang:1.26.10-alpine 和 Alpine 3.24.4，Bun 固定 1.4.0，依赖沿用锁文件。使用 Docker 默认 builder 的 BuildKit，复用本机镜像和持久缓存。`--pull=false` 不强制更新基础镜像，但缺失镜像仍需要联网获取。源码构建生成完整 web/dist，预编译打包跳过两个编译阶段。
 
 缓存配置在 Dockerfile 中：Bun 下载缓存 `/root/.bun/install/cache`，Go 模块缓存 `/go/pkg/mod`，Go 编译缓存 `/root/.cache/go-build`。Go 下载和编译共用模块缓存；缓存使用项目专属 ID 和 `sharing=locked`。保持 `GOMAXPROCS=2` 与 `go build -p 2`。缓存不进入最终运行镜像。首次切换 BuildKit 需建立新缓存，后续构建才能受益；缓存清理后会重新下载和编译，脚本不自动清理缓存。
 

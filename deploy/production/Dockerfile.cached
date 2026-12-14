@@ -1,4 +1,4 @@
-# Source build for this host's cached bases. Go 1.25.8 matches local verification.
+# BuildKit skips both builders when packaging a precompiled release.
 FROM node:20.20.1-alpine AS web-builder
 RUN npm install -g bun@1.4.0 --registry=https://registry.npmjs.org
 WORKDIR /build/web
@@ -9,11 +9,12 @@ COPY web ./
 COPY VERSION /build/VERSION
 RUN DISABLE_ESLINT_PLUGIN=true VITE_REACT_APP_VERSION=$(cat /build/VERSION) bun run build
 
-FROM golang:1.25.8-alpine AS go-builder
+FROM golang:1.26.10-alpine@sha256:9ce231b28998b32e116927c61aa5c406183061d4f3f2d61b292c88e7f6bdf7ca AS go-builder
 ENV CGO_ENABLED=0 GOWORK=off GOMAXPROCS=2 GOPROXY=https://goproxy.cn,direct
 WORKDIR /build
 COPY go.mod go.sum ./
 COPY relaykit/go.mod relaykit/go.mod
+COPY tokenkit/go.mod tokenkit/go.mod
 RUN --mount=type=cache,id=new-api-go-mod,target=/go/pkg/mod,sharing=locked \
     go mod download
 COPY . .
@@ -22,10 +23,16 @@ RUN --mount=type=cache,id=new-api-go-mod,target=/go/pkg/mod,sharing=locked \
     --mount=type=cache,id=new-api-go-build,target=/root/.cache/go-build,sharing=locked \
     go build -p 2 -trimpath -buildvcs=false -ldflags "-s -w -X github.com/QuantumNous/new-api/common.Version=$(cat VERSION)" -o /new-api
 
-FROM alpine:latest
+FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS runtime
 RUN apk add --no-cache ca-certificates tzdata
-COPY --from=go-builder /new-api /new-api
 COPY LICENSE NOTICE THIRD-PARTY-LICENSES.md /licenses/
 WORKDIR /data
 EXPOSE 3000
 ENTRYPOINT ["/new-api"]
+
+FROM runtime AS release
+COPY new-api /new-api
+
+# Keep the source build as the default target for deploy.sh.
+FROM runtime AS source
+COPY --from=go-builder /new-api /new-api

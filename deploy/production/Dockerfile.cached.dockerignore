@@ -24,6 +24,7 @@
 !router/**
 !service/**
 !setting/**
+!tokenkit/**
 !types/**
 !web/**
 **/.git
