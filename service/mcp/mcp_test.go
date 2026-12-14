@@ -45,7 +45,7 @@ import (
 )
 
 // The in-memory limiter outlives each temporary database. Give each fixture
-// its own user IDs, including room for additional auto-generated accounts.
+// its own user IDs, including room for additional accounts.
 var mcpTestUserIDs atomic.Int32
 
 func fixture(t *testing.T) (*model.User, *model.AuthFlowAuthorization) {
@@ -2676,7 +2676,9 @@ func partner(t *testing.T) *partnerFixture {
 	require.NoError(t, model.CreateUserOAuthBinding(&model.UserOAuthBinding{UserId: user.Id, ProviderId: 1, ProviderUserId: "external-alice"}))
 	token, err := model.ResolveIntegrationCredential(1, "https://login.example", "external-alice")
 	require.NoError(t, err)
-	root := model.User{Username: "integration-root", Role: common.RoleRootUser, Group: "default", Status: common.UserStatusEnabled, AuthVersion: 1, AffCode: "itroot"}
+	// PostgreSQL restarts the sequence at 1 on each new table, even after
+	// inserting Alice with an explicit ID. Keep both users in the fixture's range.
+	root := model.User{Id: user.Id + 1, Username: "integration-root", Role: common.RoleRootUser, Group: "default", Status: common.UserStatusEnabled, AuthVersion: 1, AffCode: "itroot"}
 	require.NoError(t, model.DB.Create(&root).Error)
 	admin := model.AccessTokenPrefix + "integration-admin-test"
 	grant := model.UserAccessToken{UserId: root.Id, TokenHash: model.AccessTokenFingerprint(admin), ExpiresAt: common.GetTimestamp() + 3600}
