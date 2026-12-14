@@ -330,6 +330,13 @@ func exchangeToken(ctx context.Context, grant *OAuthGrant, values url.Values) er
 
 var refreshes singleflight.Group
 
+// Every waiter must associate an upstream rejection with the exact grant sent.
+// A later database read could already see the next rotation.
+type refreshedToken struct {
+	accessToken string
+	grantCipher string
+}
+
 // The second return value indicates that we entered or waited for a refresh.
 // Callers must revalidate live permissions after that potentially slow step.
 func connectionToken(ctx context.Context, row *model.MCPUserConnection) (string, bool, error) {
@@ -359,7 +366,7 @@ func connectionToken(ctx context.Context, row *model.MCPUserConnection) (string,
 		case grantReauthorizationRequired:
 			return nil, fail(403, "Authorize this MCP server again.")
 		case grantValid:
-			return grant.AccessToken, nil
+			return refreshedToken{grant.AccessToken, current.GrantCipher}, nil
 		}
 		claim := uuid.NewString()
 		write := model.DB.Model(&model.MCPUserConnection{}).Where("id = ? AND revision = ? AND grant_cipher = ? AND enabled = ?", current.ID, current.Revision, current.GrantCipher, true).
@@ -397,10 +404,12 @@ func connectionToken(ctx context.Context, row *model.MCPUserConnection) (string,
 		if err = model.FinishMCPRefresh(current, encrypted, false); err != nil {
 			return nil, err
 		}
-		return grant.AccessToken, nil
+		return refreshedToken{grant.AccessToken, encrypted}, nil
 	})
 	if err != nil {
 		return "", true, err
 	}
-	return result.(string), true, nil
+	refreshed := result.(refreshedToken)
+	row.GrantCipher, row.RefreshClaim = refreshed.grantCipher, ""
+	return refreshed.accessToken, true, nil
 }

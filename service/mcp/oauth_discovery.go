@@ -13,7 +13,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
-	"github.com/google/uuid"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -129,18 +128,15 @@ func authorizationChallenge(status int, headers http.Header) *oauthChallenge {
 	return &oauthChallenge{Metadata: params["resource_metadata"], Scope: params["scope"]}
 }
 
-func recordAuthorizationChallenge(row *model.MCPUserConnection, challenge *oauthChallenge) error {
+func requireReauthorization(row *model.MCPUserConnection, challenge *oauthChallenge) error {
 	encrypted, err := seal(challenge, "challenge:"+row.ID)
 	if err != nil {
 		return err
 	}
-	// The guarded update cannot overwrite a pause, reset, removal, newer grant,
-	// or server configuration change that happened while the request was in flight.
-	return model.UpdateMCPConnection(row, map[string]any{
-		"enabled": false, "auth_status": "oauth", "challenge_cipher": encrypted,
-		"grant_cipher": "", "revision": uuid.NewString(), "refresh_claim": "", "refresh_until": 0,
-		"checked_at": time.Now().Unix(), "check_error": "MCP connection check failed.",
-	})
+	if err = model.RecordMCPAuthorizationChallenge(row, encrypted); err != nil {
+		return err
+	}
+	return fail(http.StatusForbidden, "Authorize this MCP server again.")
 }
 
 func discover(ctx context.Context, server *model.MCPServer, challenge *oauthChallenge) (*discovery, bool, error) {
@@ -160,13 +156,14 @@ func discover(ctx context.Context, server *model.MCPServer, challenge *oauthChal
 			headers.Set(name, value)
 		}
 	}
-	headers.Set("Mcp-Protocol-Version", "2026-07-28")
+	headers.Set("Mcp-Protocol-Version", modernProtocolVersion)
 	headers.Set("Mcp-Method", "server/discover")
 	client := httpClient(time.Duration(server.Timeout) * time.Second)
 	responseHeaders, reply, probeErr := probeCall(ctx, client, server.URL, headers, `{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"new-api","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}}}`)
 	var failure *Failure
-	legacy := errors.As(probeErr, &failure) && (failure.Status == 400 || failure.Status == 404 || failure.Status == 405)
-	if legacy || reply != nil && reply.Error != nil && reply.Error.Code == -32601 {
+	legacy := errors.As(probeErr, &failure) && (failure.Status == 400 || failure.Status == 404 || failure.Status == 405) ||
+		reply != nil && reply.Error != nil && reply.Error.Code == -32601
+	if legacy {
 		headers.Set("Mcp-Protocol-Version", "2025-11-25")
 		headers.Set("Mcp-Method", "initialize")
 		responseHeaders, _, probeErr = probeCall(ctx, client, server.URL, headers, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"new-api","version":"1"}}}`)
@@ -183,6 +180,9 @@ func discover(ctx context.Context, server *model.MCPServer, challenge *oauthChal
 		}
 	}
 	if probeErr == nil && server.AuthMode == "auto" && challenge == nil {
+		if !legacy {
+			return nil, false, reply.validateDiscovery()
+		}
 		return nil, false, nil
 	}
 	params := bearerParameters(responseHeaders.Values("WWW-Authenticate"))
@@ -395,6 +395,10 @@ func oauthClient(ctx context.Context, server *model.MCPServer, meta *discovery) 
 			var registered OAuthClient
 			err = requestJSON(ctx, http.MethodPost, meta.Registration, bytes.NewReader(data), http.Header{"Content-Type": {"application/json"}}, &registered)
 			if err != nil {
+				var failure *Failure
+				if errors.As(err, &failure) && failure.Status == http.StatusUnauthorized {
+					return "", fail(http.StatusForbidden, failure.Message)
+				}
 				return "", err
 			}
 			if registered.ID == "" || len(registered.ID) > 4096 || len(registered.Secret) > 8192 || method != "none" && registered.Secret == "" || registered.Method != "" && registered.Method != method {

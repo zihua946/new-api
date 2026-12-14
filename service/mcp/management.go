@@ -140,7 +140,11 @@ func serverView(server *model.MCPServer, row *model.MCPUserConnection, base stri
 			}
 		}
 		if row.ServerRevision != server.Revision {
-			view.AuthorizationStatus, view.CheckStatus = "reauthorize", "unknown"
+			view.CheckStatus = "unknown"
+			// A membership without a connection has no prior access to renew.
+			if row.Enabled || row.AuthStatus != "" || row.GrantCipher != "" {
+				view.AuthorizationStatus = "reauthorize"
+			}
 		}
 		if view.AuthorizationStatus == "authorized" || view.AuthorizationStatus == "not_required" {
 			view.Status = "paused"

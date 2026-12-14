@@ -199,11 +199,33 @@ func DeleteMCPServer(id, revision string) error {
 	})
 }
 
-// Guard both the grant generation and the server configuration in the same write.
-// No database lock is held while contacting an OAuth server.
 func UpdateMCPConnection(row *MCPUserConnection, updates map[string]any) error {
+	return updateMCPConnection(DB, row, updates)
+}
+
+// A refresh replaces the grant without changing the MCP session revision.
+// Only the rejected grant may be cleared, and never while it is being rotated.
+func RecordMCPAuthorizationChallenge(row *MCPUserConnection, challengeCipher string) error {
+	now := time.Now().Unix()
+	query := DB.Where("enabled = ?", true)
+	if row.GrantCipher != "" {
+		query = query.Where("grant_cipher = ?", row.GrantCipher).
+			Where("refresh_claim = ? OR refresh_claim IS NULL OR refresh_until < ?", "", now)
+	} else {
+		query = query.Where("grant_cipher = ? OR grant_cipher IS NULL", "")
+	}
+	return updateMCPConnection(query, row, map[string]any{
+		"enabled": false, "auth_status": "oauth", "challenge_cipher": challengeCipher,
+		"grant_cipher": "", "revision": uuid.NewString(), "refresh_claim": "", "refresh_until": 0,
+		"checked_at": now, "check_error": "MCP connection check failed.",
+	})
+}
+
+// Guard connection and server revisions in the same write, without holding a
+// database lock while contacting an OAuth server.
+func updateMCPConnection(tx *gorm.DB, row *MCPUserConnection, updates map[string]any) error {
 	server := DB.Model(&MCPServer{}).Select("1").Where("id = ? AND revision = ? AND enabled = ?", row.ServerID, row.ServerRevision, true)
-	query := DB.Model(&MCPUserConnection{}).Where("id = ? AND revision = ?", row.ID, row.Revision).Where("EXISTS (?)", server)
+	query := tx.Model(&MCPUserConnection{}).Where("id = ? AND revision = ?", row.ID, row.Revision).Where("EXISTS (?)", server)
 	if row.RefreshClaim != "" {
 		query = query.Where("refresh_claim = ?", row.RefreshClaim)
 	}

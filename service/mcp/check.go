@@ -14,8 +14,9 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
-	"github.com/google/uuid"
 )
+
+const modernProtocolVersion = "2026-07-28"
 
 type probeReply struct {
 	Version string          `json:"jsonrpc"`
@@ -24,6 +25,22 @@ type probeReply struct {
 	Error   *struct {
 		Code int `json:"code"`
 	} `json:"error"`
+}
+
+// server/discover reports supported versions. Its optional serverInfo lives
+// in _meta and is not required for protocol negotiation.
+func (reply *probeReply) validateDiscovery() error {
+	var result struct {
+		SupportedVersions []string                   `json:"supportedVersions"`
+		Capabilities      map[string]json.RawMessage `json:"capabilities"`
+	}
+	if common.Unmarshal(reply.Result, &result) != nil || len(result.SupportedVersions) == 0 || result.Capabilities == nil {
+		return fail(502, "Invalid MCP protocol response.")
+	}
+	if !slices.Contains(result.SupportedVersions, modernProtocolVersion) {
+		return fail(422, "Unsupported MCP protocol version.")
+	}
+	return nil
 }
 
 // CheckConnection performs protocol negotiation without calling any user tool.
@@ -54,16 +71,9 @@ func CheckConnection(ctx context.Context, serverID string, identity model.AuthSe
 		if err != nil {
 			updates["check_error"] = "MCP connection check failed."
 			var failure *Failure
-			if errors.As(err, &failure) && (failure.Status == 401 || failure.challenge != nil) {
-				if failure.challenge != nil && (server.AuthMode == "auto" || server.AuthMode == "oauth") {
-					if saveErr := recordAuthorizationChallenge(row, failure.challenge); saveErr != nil {
-						err = saveErr
-					}
-					return
-				}
-				updates["enabled"], updates["auth_status"] = false, "oauth"
-				updates["grant_cipher"], updates["revision"] = "", uuid.NewString()
-				updates["refresh_claim"], updates["refresh_until"] = "", 0
+			if errors.As(err, &failure) && failure.challenge != nil && (server.AuthMode == "auto" || server.AuthMode == "oauth") {
+				err = requireReauthorization(row, failure.challenge)
+				return
 			}
 		}
 		if saveErr := model.UpdateMCPConnection(row, updates); saveErr != nil {
@@ -80,7 +90,7 @@ func CheckConnection(ctx context.Context, serverID string, identity model.AuthSe
 	}
 	currentServer, serverErr := model.GetMCPServerForUser(server.ID, identity.UserID)
 	current, connectionErr := model.GetMCPConnection(identity.UserID, server.ID)
-	if serverErr != nil || connectionErr != nil || !currentServer.Enabled || currentServer.Revision != server.Revision || current.ID != row.ID || current.Revision != row.Revision {
+	if serverErr != nil || connectionErr != nil || !currentServer.Enabled || currentServer.Revision != server.Revision || !current.Enabled || current.ID != row.ID || current.Revision != row.Revision || current.GrantCipher != row.GrantCipher {
 		return model.ErrMCPConflict
 	}
 	headers := make(http.Header)
@@ -106,13 +116,16 @@ func CheckConnection(ctx context.Context, serverID string, identity model.AuthSe
 	var failure *Failure
 	modern := errors.As(err, &failure) && (failure.Status == 400 || failure.Status == 404 || failure.Status == 405) || reply != nil && reply.Error != nil && reply.Error.Code == -32601
 	if modern {
-		headers.Set("Mcp-Protocol-Version", "2026-07-28")
+		headers.Set("Mcp-Protocol-Version", modernProtocolVersion)
 		headers.Set("Mcp-Method", "server/discover")
 		responseHeaders, reply, err = probeCall(ctx, client, server.URL, headers,
 			`{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientInfo":{"name":"new-api","version":"1"},"io.modelcontextprotocol/clientCapabilities":{}}}}`)
 	}
 	if err != nil {
 		return err
+	}
+	if modern {
+		return reply.validateDiscovery()
 	}
 	var initialized struct {
 		ProtocolVersion string `json:"protocolVersion"`
@@ -123,9 +136,6 @@ func CheckConnection(ctx context.Context, serverID string, identity model.AuthSe
 	}
 	if common.Unmarshal(reply.Result, &initialized) != nil || initialized.ServerInfo.Name == "" || initialized.Capabilities == nil {
 		return fail(502, "Invalid MCP protocol response.")
-	}
-	if modern {
-		return nil
 	}
 	if !slices.Contains([]string{"2025-03-26", "2025-06-18", "2025-11-25"}, initialized.ProtocolVersion) {
 		return fail(422, "Unsupported MCP protocol version.")
@@ -185,8 +195,13 @@ func probeCall(ctx context.Context, client *http.Client, target string, headers 
 		return nil, nil, fail(502, "MCP connection check failed.")
 	}
 	defer response.Body.Close()
+	// Reserve HTTP 401 for the caller's own login. Preserve a Bearer challenge
+	// for the connection owner without forwarding upstream credentials or text.
+	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
+		return response.Header, nil, &Failure{Status: http.StatusForbidden, Message: "MCP upstream access denied.", challenge: authorizationChallenge(response.StatusCode, response.Header)}
+	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return response.Header, nil, &Failure{Status: response.StatusCode, Message: "MCP connection check failed.", challenge: authorizationChallenge(response.StatusCode, response.Header)}
+		return response.Header, nil, fail(response.StatusCode, "MCP connection check failed.")
 	}
 	if headers.Get("Mcp-Method") == "notifications/initialized" && response.StatusCode == http.StatusAccepted {
 		return response.Header, nil, nil

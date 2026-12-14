@@ -100,7 +100,7 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc) {
 		if len(envelope.ID) > 0 {
 			c.Set("mcp_rpc_id", envelope.ID)
 		}
-		if c.GetHeader("Mcp-Protocol-Version") == "2026-07-28" && (envelope.Params.Meta["io.modelcontextprotocol/protocolVersion"] != "2026-07-28" || c.GetHeader("Mcp-Method") != method) {
+		if c.GetHeader("Mcp-Protocol-Version") == modernProtocolVersion && (envelope.Params.Meta["io.modelcontextprotocol/protocolVersion"] != modernProtocolVersion || c.GetHeader("Mcp-Method") != method) {
 			GatewayError(c, fail(400, "MCP request metadata does not match its headers."))
 			return
 		}
@@ -139,6 +139,10 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc) {
 		current, connectionErr := model.GetMCPConnection(user.Id, server.ID)
 		if serverErr != nil || connectionErr != nil || !currentServer.Enabled || currentServer.Revision != server.Revision || !current.Enabled || current.ID != row.ID || current.Revision != row.Revision || current.ServerRevision != server.Revision {
 			GatewayError(c, fail(403, "Authorize this MCP server again."))
+			return
+		}
+		if current.GrantCipher != row.GrantCipher {
+			GatewayError(c, model.ErrMCPConflict)
 			return
 		}
 		server = currentServer
@@ -211,17 +215,10 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc) {
 			if response.StatusCode == 401 || response.StatusCode == 403 {
 				response.Body.Close()
 				challenge := authorizationChallenge(response.StatusCode, response.Header)
-				if response.StatusCode == 403 && challenge == nil {
-					return fail(403, "MCP upstream access denied.")
+				if challenge != nil && (server.AuthMode == "auto" || server.AuthMode == "oauth") {
+					return requireReauthorization(row, challenge)
 				}
-				if server.AuthMode == "auto" || server.AuthMode == "oauth" {
-					if challenge != nil {
-						if err := recordAuthorizationChallenge(row, challenge); err != nil {
-							return err
-						}
-					}
-				}
-				return fail(403, "Authorize this MCP server again.")
+				return fail(403, "MCP upstream access denied.")
 			}
 			if response.StatusCode >= 300 && response.StatusCode < 400 {
 				response.Body.Close()
@@ -250,7 +247,7 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc) {
 		},
 		ErrorHandler: func(_ http.ResponseWriter, _ *http.Request, err error) {
 			var failure *Failure
-			if errors.As(err, &failure) {
+			if errors.As(err, &failure) || errors.Is(err, model.ErrMCPConflict) {
 				GatewayError(c, err)
 				return
 			}
@@ -300,6 +297,8 @@ func GatewayError(c *gin.Context, err error) {
 	var failure *Failure
 	if errors.As(err, &failure) {
 		status, message = failure.Status, failure.Message
+	} else if errors.Is(err, model.ErrMCPConflict) {
+		status, message = http.StatusConflict, model.ErrMCPConflict.Error()
 	}
 	if status == 401 {
 		c.Header("WWW-Authenticate", `Bearer realm="new-api-mcp"`)
