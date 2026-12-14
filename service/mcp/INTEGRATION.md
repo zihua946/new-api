@@ -48,6 +48,12 @@ new-api 的 MCP 路由使用独立计数器，不占用普通 API 的全局 IP �
 
 OAuth 回调额外保留敏感操作的 IP 限流。普通 API（含模型取钥）保留原有规则。多实例建议使用共享 Redis，单机内存额度只对本进程生效。多个用户共用 known-engine 出口时，按总流量设置入口上限。收到 HTTP 429 时参考 `Retry-After` 秒数提示稍后再试。不要自动重放写入或 `tools/call`。
 
+### 长连接
+
+GET 和 `subscriptions/listen` 共用每实例的并发额度，每用户默认 8 条（`MCP_MAX_STREAMS_PER_USER`），每服务默认 128 条（`MCP_MAX_STREAMS_PER_SERVER`）。超过任一限制会返回 429 和 `Retry-After`。普通 POST 和 DELETE 使用服务配置的请求超时。每个 HTTP 连接池对单个上游主机默认最多建立 256 个 TCP 连接（`MCP_MAX_CONNECTIONS_PER_HOST`），不同超时配置分别建池。
+
+上游连续 300 秒无数据会断流（`MCP_STREAM_IDLE_TIMEOUT`，1 到 86400 秒），SSE 心跳会重置计时。网关每 30 秒复核密钥、用户、服务和连接状态（`MCP_STREAM_RECHECK_INTERVAL`，1 到 300 秒），每次复核执行两次数据库查询。暂停、撤销或服务禁用后，下一次复核会关闭仍在运行的订阅，复核失败也会关闭。API Key 或网关会话到期时终止流。流已开始后不会追加 JSON 错误，客户端应重新确认授权状态后再订阅。
+
 ### 已接入的接口
 
 | 浏览器 → known-engine | known-engine → new-api | 行为及浏览器收到的结果 |
@@ -160,6 +166,8 @@ async with open_mcp_session(task.user_id, server_id) as session:
 工具网关检查 API Key 所属用户、服务和连接是否启用、服务版本是否匹配，并按需刷新上游 OAuth 令牌。该路径允许同一用户的其他有效 API Key，不要求命中 `model_token_id`。new-api 使用服务配置的请求头和上游授权访问 MCP 服务，不向上游转发调用方的模型密钥。
 
 known-engine 的取钥缓存不会延长网关授权。工具网关逐请求校验密钥、用户、服务及连接，在进入或等待 OAuth 刷新后重新校验这些状态。HTTP 连接池复用上游网络连接，每次请求单独设置凭据和 MCP 会话头。
+
+普通调用实时读取密钥与用户、服务与连接，共两次查询。数据库读取异常会返回 503 和 `MCP_DATABASE_UNAVAILABLE`，此时应保留用户密钥缓存。短期令牌按有效期的十分之一提前刷新，最短 1 秒、最长 30 秒。请求取消不会中断已发起的共享刷新。明确的 `invalid_grant` 要求重新授权，普通 400、401 和临时故障保留授权。上游要求增量授权时，网关合并同一资源和签发方下此前请求的权限，不会自动重放工具调用。
 
 ### 排查工具调用
 

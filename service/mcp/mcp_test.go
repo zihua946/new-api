@@ -3385,7 +3385,12 @@ func TestMCPGatewayConnectionReuseAndCallLogs(t *testing.T) {
 	gin.DefaultWriter = &logs
 	t.Cleanup(func() { gin.DefaultWriter = original })
 	var queries atomic.Int32
-	require.NoError(t, model.DB.Callback().Query().After("gorm:query").Register("count_mcp_reads", func(*gorm.DB) { queries.Add(1) }))
+	require.NoError(t, model.DB.Callback().Query().After("gorm:query").Register("count_mcp_reads", func(db *gorm.DB) {
+		// GORM runs query callbacks in dry-run mode to build each JOIN subquery.
+		if !db.DryRun {
+			queries.Add(1)
+		}
+	}))
 	for _, tc := range []struct{ tenant, outcome string }{
 		{"tenant1", "tool_error"}, {"tenant2", "rpc_error"}, {"ok", "success"}, {"oversized", "unknown"},
 	} {
@@ -3538,4 +3543,106 @@ func TestMCPGatewayLookupFailures(t *testing.T) {
 	require.NoError(t, model.DB.Where("user_id = ?", user.Id).Delete(&model.Token{}).Error)
 	assert.Equal(t, http.StatusUnauthorized, invoke(engine, server.ID, key, "tools/list", "").Code)
 	assert.Zero(t, up.Calls.Load())
+}
+
+func TestMCPStreamLimitsAndRevocation(t *testing.T) {
+	user, _ := fixture(t)
+	t.Setenv("MCP_MAX_STREAMS_PER_USER", "1")
+	t.Setenv("MCP_MAX_STREAMS_PER_SERVER", "1")
+	t.Setenv("MCP_STREAM_RECHECK_INTERVAL", "1")
+	t.Setenv("MCP_STREAM_IDLE_TIMEOUT", "60")
+	var opened atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		opened.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, ": ready\n\n")
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	t.Cleanup(up.Close)
+	server := addServer(t, up.URL, "none")
+	other := addServer(t, up.URL, "none")
+	bob := &model.User{Username: "bob", AffCode: "bob", Status: common.UserStatusEnabled}
+	require.NoError(t, model.DB.Create(bob).Error)
+	for _, row := range []*model.MCPUserConnection{addConnection(t, user.Id, server), addConnection(t, user.Id, other), addConnection(t, bob.Id, server)} {
+		require.NoError(t, model.UpdateMCPConnection(row, map[string]any{"enabled": true}))
+	}
+	engine, key := gateway(t, user.Id)
+	_, secondKey := gateway(t, user.Id)
+	_, bobKey := gateway(t, bob.Id)
+	gw := httptest.NewServer(engine)
+	t.Cleanup(gw.Close)
+	client := gw.Client()
+	client.Timeout = 8 * time.Second
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, gw.URL+"/mcp/"+server.ID, nil)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+key)
+	res, err := client.Do(req)
+	require.NoError(t, err)
+	defer res.Body.Close()
+	require.Equal(t, 200, res.StatusCode)
+	for _, tc := range []struct{ id, key string }{{other.ID, secondKey}, {server.ID, bobKey}} {
+		denied := invoke(engine, tc.id, tc.key, "subscriptions/listen", "")
+		assert.Equal(t, http.StatusTooManyRequests, denied.Code)
+		assert.NotEmpty(t, denied.Header().Get("Retry-After"))
+	}
+	assert.Equal(t, http.StatusAccepted, invoke(engine, server.ID, key, "tools/list", "").Code)
+	require.NoError(t, model.PauseMCPConnection(user.Id, server.ID))
+	body, err := io.ReadAll(res.Body)
+	require.NoError(t, err)
+	assert.Equal(t, ": ready\n\n", string(body), "shutdown must not append a JSON error to an SSE response")
+	assert.EqualValues(t, 1, opened.Load())
+	assert.Equal(t, http.StatusAccepted, invoke(engine, server.ID, bobKey, "subscriptions/listen", "").Code)
+	assert.Equal(t, http.StatusAccepted, invoke(engine, other.ID, secondKey, "subscriptions/listen", "").Code)
+}
+
+func TestMCPStreamIdleTimeoutAndSessionDelete(t *testing.T) {
+	user, _ := fixture(t)
+	t.Setenv("MCP_STREAM_IDLE_TIMEOUT", "1")
+	t.Setenv("MCP_MAX_STREAMS_PER_USER", "1")
+	t.Setenv("MCP_STREAM_RECHECK_INTERVAL", "60")
+	var calls atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) > 2 {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		if r.Method == http.MethodPost {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, ": ready\n\n")
+			w.(http.Flusher).Flush()
+		}
+		<-r.Context().Done()
+	}))
+	t.Cleanup(up.Close)
+	server := addServer(t, up.URL, "none")
+	row := addConnection(t, user.Id, server)
+	require.NoError(t, model.UpdateMCPConnection(row, map[string]any{"enabled": true}))
+	engine, key := gateway(t, user.Id)
+	for _, method := range []string{http.MethodPost, http.MethodDelete} {
+		var body io.Reader
+		if method == http.MethodDelete {
+			server.Timeout = 1
+			require.NoError(t, model.UpdateMCPServer(server, server.ManagementRevision()))
+		} else {
+			body = strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"subscriptions/listen"}`)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+		req := httptest.NewRequestWithContext(ctx, method, "/mcp/"+server.ID, body)
+		req.Header.Set("Authorization", "Bearer "+key)
+		res := httptest.NewRecorder()
+		engine.ServeHTTP(res, req)
+		require.NoError(t, ctx.Err())
+		cancel()
+		if method == http.MethodPost {
+			assert.Equal(t, ": ready\n\n", res.Body.String())
+		} else {
+			assert.Equal(t, http.StatusGatewayTimeout, res.Code)
+		}
+	}
+	assert.Equal(t, http.StatusAccepted, invoke(engine, server.ID, key, "subscriptions/listen", "").Code)
 }

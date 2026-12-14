@@ -18,6 +18,7 @@ import (
 type clientPolicy struct {
 	timeout      time.Duration
 	privateHosts string
+	maxConns     int
 }
 
 // Transports pool connections per origin. Bound the number of distinct
@@ -32,7 +33,8 @@ var (
 // Validate and dial the same resolved IP. Proxy environment variables and
 // redirects cannot move credentials outside the configured destination.
 func httpClient(timeout time.Duration) *http.Client {
-	key := clientPolicy{timeout: timeout, privateHosts: os.Getenv("MCP_ALLOWED_PRIVATE_HOSTS")}
+	key := clientPolicy{timeout: timeout, privateHosts: os.Getenv("MCP_ALLOWED_PRIVATE_HOSTS"),
+		maxConns: max(1, common.GetEnvOrDefault("MCP_MAX_CONNECTIONS_PER_HOST", 256))}
 	clientsMu.Lock()
 	defer clientsMu.Unlock()
 	if client, ok := clients.Get(key); ok {
@@ -40,7 +42,7 @@ func httpClient(timeout time.Duration) *http.Client {
 	}
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 	transport := &http.Transport{TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: timeout,
-		IdleConnTimeout: 60 * time.Second, MaxIdleConns: 32, MaxIdleConnsPerHost: 4, ForceAttemptHTTP2: true}
+		IdleConnTimeout: 60 * time.Second, MaxIdleConns: 32, MaxIdleConnsPerHost: 4, MaxConnsPerHost: key.maxConns, ForceAttemptHTTP2: true}
 	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(address)
 		if err != nil {

@@ -25,14 +25,15 @@ type sessionHandle struct {
 }
 
 func Gateway(limit gin.HandlerFunc) gin.HandlerFunc {
+	streams := newStreamLimits()
 	return func(c *gin.Context) {
 		call := gatewayCall{RequestID: c.GetString(common.RequestIdKey), HTTPMethod: c.Request.Method}
 		defer call.log(c, time.Now())
-		call.serve(c, limit)
+		call.serve(c, limit, streams)
 	}
 }
 
-func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc) {
+func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc, streams *streamLimits) {
 	// A gateway URL selects a configured server; clients cannot supply a target.
 	if !AllowedOrigin(c.GetHeader("Origin")) {
 		GatewayError(c, fail(403, "MCP request origin is not allowed."))
@@ -128,30 +129,13 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc) {
 		GatewayError(c, err)
 		return
 	}
+	access := gatewayAccess{key: key, clientIP: c.ClientIP(), tokenID: token.Id, connection: row}
 	if refresh {
-		currentUser, currentToken, err := gatewayPrincipal(c.Request.Context(), c.ClientIP(), key)
+		server, err = access.revalidate(c.Request.Context(), true)
 		if err != nil {
 			GatewayError(c, err)
 			return
 		}
-		if currentUser.Id != user.Id || currentToken.Id != token.Id {
-			GatewayError(c, fail(403, "API key access is denied."))
-			return
-		}
-		currentServer, current, err := model.GetMCPGatewayConnection(c.Request.Context(), user.Id, server.ID)
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			GatewayError(c, fail(503, databaseError))
-			return
-		}
-		if err != nil || !currentServer.Enabled || currentServer.Revision != server.Revision || !current.Enabled || current.ID != row.ID || current.Revision != row.Revision || current.ServerRevision != server.Revision {
-			GatewayError(c, fail(403, "Authorize this MCP server again."))
-			return
-		}
-		if current.GrantCipher != row.GrantCipher {
-			GatewayError(c, model.ErrMCPConflict)
-			return
-		}
-		server = currentServer
 	}
 	target, err := endpoint(server.URL)
 	if err != nil {
@@ -170,6 +154,7 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc) {
 	}
 	purpose := "session:" + server.ID + ":" + server.Revision + ":" + row.ID + ":" + row.Revision + ":" + model.AccessTokenFingerprint(key)
 	upstreamSession := ""
+	streamExpires := token.ExpiredTime
 	if raw := c.GetHeader("Mcp-Session-Id"); raw != "" {
 		var handle sessionHandle
 		if len(raw) > 16384 || open(raw, purpose, &handle) != nil || handle.Expires <= time.Now().Unix() {
@@ -177,16 +162,46 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc) {
 			return
 		}
 		upstreamSession = handle.Upstream
+		if streamExpires == -1 || handle.Expires < streamExpires {
+			streamExpires = handle.Expires
+		}
 	}
 	if c.GetHeader("Last-Event-ID") != "" && upstreamSession == "" {
 		GatewayError(c, fail(400, "An MCP session is required to resume this stream."))
 		return
 	}
 	client := httpClient(time.Duration(server.Timeout) * time.Second)
-	// Apply a deadline to ordinary operations, but not legacy GET streams or
-	// modern subscription streams. Streaming responses are flushed immediately.
 	ctx := c.Request.Context()
-	if c.Request.Method == http.MethodPost && method != "subscriptions/listen" {
+	var idleTimer *time.Timer
+	if c.Request.Method == http.MethodGet || c.Request.Method == http.MethodPost && method == "subscriptions/listen" {
+		if !streams.acquire(user.Id, server.ID) {
+			GatewayError(c, &Failure{Status: 429, Message: i18n.MsgMCPRateLimited, RetryAfter: 2})
+			return
+		}
+		defer streams.release(user.Id, server.ID)
+		if streamExpires > 0 {
+			var stop context.CancelFunc
+			ctx, stop = context.WithDeadline(ctx, time.Unix(streamExpires, 0))
+			defer stop()
+		}
+		var cancel context.CancelCauseFunc
+		ctx, cancel = context.WithCancelCause(ctx)
+		idleTimer = time.AfterFunc(streams.idle, func() { cancel(context.DeadlineExceeded) })
+		done := make(chan struct{})
+		go access.watch(ctx, cancel, streams.recheck, done)
+		defer func() {
+			idleTimer.Stop()
+			cancel(nil)
+			<-done
+			_ = http.NewResponseController(c.Writer).SetWriteDeadline(time.Time{})
+			if errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+				c.Set("mcp_error_code", "MCP_STREAM_TIMEOUT")
+			} else if failure, ok := context.Cause(ctx).(*Failure); ok {
+				c.Set("mcp_error_code", ErrorCode(failure.Status, failure.Message))
+			}
+		}()
+	} else {
+		// DELETE and regular POST requests must complete within the server budget.
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(server.Timeout)*time.Second)
 		defer cancel()
@@ -246,6 +261,9 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc) {
 			}
 			response.Header.Set("Cache-Control", "no-store")
 			response.Header.Set("X-Accel-Buffering", "no")
+			if idleTimer != nil {
+				response.Body = &streamBody{ReadCloser: response.Body, timer: idleTimer, idle: streams.idle, writer: http.NewResponseController(c.Writer)}
+			}
 			if method == "tools/call" && response.StatusCode == http.StatusOK {
 				call.observe(response)
 			}
@@ -257,13 +275,28 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc) {
 				GatewayError(c, err)
 				return
 			}
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			if errors.As(context.Cause(ctx), &failure) {
+				GatewayError(c, failure)
+				return
+			}
+			if errors.Is(context.Cause(ctx), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
 				GatewayError(c, fail(504, "MCP upstream request timed out."))
 				return
 			}
 			GatewayError(c, fail(502, "MCP upstream request failed."))
 		},
 	}
+	// Once streaming has started, the proxy signals a broken copy by panicking.
+	// Do not let Gin append a JSON error or log the request headers on shutdown.
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if recovered != http.ErrAbortHandler {
+				panic(recovered)
+			}
+			c.Set("mcp_error_code", "MCP_STREAM_INTERRUPTED")
+			c.Abort()
+		}
+	}()
 	proxy.ServeHTTP(c.Writer, c.Request.WithContext(ctx))
 }
 
