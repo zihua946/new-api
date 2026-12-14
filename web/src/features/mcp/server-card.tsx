@@ -75,7 +75,7 @@ export function ServerCard(props: ServerCardProps) {
           </p>
         )}
       </div>
-      <div className='ml-auto flex shrink-0 items-center gap-2'>
+      <div className='ml-auto flex max-w-full shrink-0 items-center gap-2'>
         {props.market ? (
           <Button
             size='icon'

@@ -240,6 +240,39 @@ test('the connection switch pauses without resetting, resumes saved credentials 
   expect(screen.getByRole('button', { name: 'Reset' })).toBeDisabled()
 })
 
+test('additional permissions can be requested without resetting an active connection', async () => {
+  const user = userEvent.setup()
+  const server = {
+    id: 'server',
+    name: 'Files',
+    type: 'streamable-http',
+    gateway_url: 'https://gateway.example/mcp/server',
+    enabled: true,
+    status: 'connected' as const,
+    has_headers: false,
+    has_client: true,
+    has_connection: true,
+    scope_upgrade_required: true,
+  }
+  const props = { server, pending: false, onToggle: vi.fn(), onReset: vi.fn() }
+  const { rerender } = render(<MCPConnectionControls {...props} />)
+  const grant = screen.getByRole('button', { name: 'Grant more access' })
+  grant.focus()
+  await user.keyboard('{Enter}')
+  expect(props.onToggle).toHaveBeenCalledWith(true)
+  expect(props.onReset).not.toHaveBeenCalled()
+  expect(screen.getByRole('switch')).toBeChecked()
+  rerender(<MCPConnectionControls {...props} pending />)
+  expect(grant).toBeDisabled()
+  rerender(
+    <MCPConnectionControls
+      {...props}
+      server={{ ...server, scope_upgrade_required: false }}
+    />
+  )
+  expect(grant).not.toBeInTheDocument()
+})
+
 test('a server without a saved connection offers a switch but no reset action', () => {
   render(
     <MCPConnectionControls
