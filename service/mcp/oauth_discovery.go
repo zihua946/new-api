@@ -371,26 +371,43 @@ type oauthClientRegistration struct {
 	Revision string
 }
 
+// Existing registrations normally require no write or registration claim.
+// Check again inside the claim in case another replica just registered one.
+func savedOAuthClient(server *model.MCPServer, issuer string) (*OAuthClient, error) {
+	if server.ClientCipher == "" {
+		return nil, nil
+	}
+	var stored OAuthClient
+	if err := open(server.ClientCipher, "client:"+server.ID, &stored); err != nil {
+		return nil, err
+	}
+	if stored.Issuer == issuer && stored.ID != "" && len(stored.ID) <= 4096 && len(stored.Secret) <= 8192 &&
+		slices.Contains([]string{"none", "client_secret_basic", "client_secret_post"}, stored.Method) && (stored.Method == "none" || stored.Secret != "") {
+		stored.RegistrationURI, stored.RegistrationToken = "", ""
+		return &stored, nil
+	}
+	if !stored.Registered {
+		return nil, fail(422, "The MCP OAuth issuer no longer matches the configured client.")
+	}
+	return nil, nil
+}
+
 func oauthClient(ctx context.Context, server *model.MCPServer, meta *discovery) (*OAuthClient, error) {
+	if stored, err := savedOAuthClient(server, meta.Issuer); err != nil || stored != nil {
+		return stored, err
+	}
 	result, err, _ := registrations.Do(server.ID+":"+server.Revision, func() (any, error) {
 		ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 		defer cancel()
 		var client *OAuthClient
 		current, err := model.WithMCPClientRegistration(ctx, server.ID, server.Revision, func(current *model.MCPServer) (string, error) {
-			if current.ClientCipher != "" {
-				var stored OAuthClient
-				if err := open(current.ClientCipher, "client:"+current.ID, &stored); err != nil {
-					return "", err
-				}
-				if stored.Issuer == meta.Issuer && stored.ID != "" && len(stored.ID) <= 4096 && len(stored.Secret) <= 8192 &&
-					slices.Contains([]string{"none", "client_secret_basic", "client_secret_post"}, stored.Method) && (stored.Method == "none" || stored.Secret != "") {
-					// User authorization does not depend on RFC 7592 management access.
-					client = &stored
-					return current.ClientCipher, nil
-				}
-				if !stored.Registered {
-					return "", fail(422, "The MCP OAuth issuer no longer matches the configured client.")
-				}
+			stored, err := savedOAuthClient(current, meta.Issuer)
+			if err != nil {
+				return "", err
+			}
+			if stored != nil {
+				client = stored
+				return current.ClientCipher, nil
 			}
 			metadata, err := ClientMetadata(server.ID)
 			if err != nil {

@@ -1886,6 +1886,33 @@ func TestMCPRegistrationTransactionSerializesReplicas(t *testing.T) {
 	require.ErrorIs(t, model.UpdateMCPServer(server, server.ManagementRevision()), model.ErrMCPConflict, "a stale editor must not erase a concurrent client registration")
 }
 
+func TestMCPRegistrationAllowsConcurrentEditAndRejectsStaleResult(t *testing.T) {
+	fixture(t)
+	server := addServer(t, "https://example.com/mcp", "auto")
+	// The fixture has one SQL connection. An edit inside the registration
+	// callback can only succeed if no transaction is held across the exchange.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err := model.WithMCPClientRegistration(ctx, server.ID, server.Revision, func(*model.MCPServer) (string, error) {
+		server.Name = "Updated while registering"
+		if err := model.UpdateMCPServer(server, server.ManagementRevision()); err != nil {
+			return "", err
+		}
+		return "stale registration", nil
+	})
+	require.ErrorIs(t, err, model.ErrMCPConflict)
+	current, err := model.GetMCPServer(server.ID)
+	require.NoError(t, err)
+	assert.Empty(t, current.ClientCipher)
+	assert.Equal(t, server.Name, current.Name)
+	// A rejected result must immediately release its claim for another replica.
+	next, err := model.WithMCPClientRegistration(ctx, server.ID, server.Revision, func(*model.MCPServer) (string, error) {
+		return "new registration", nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "new registration", next.ClientCipher)
+}
+
 func TestMCPMembershipSurvivesFailedDiscoveryAndCancelledAuthorization(t *testing.T) {
 	user, proof := fixture(t)
 	unavailable := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) }))

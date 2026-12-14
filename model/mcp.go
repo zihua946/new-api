@@ -184,48 +184,98 @@ func mcpManagementRevisionQuery(tx *gorm.DB, id, revision string) *gorm.DB {
 	return tx.Where("id = ? AND ((edit_revision <> '' AND edit_revision = ?) OR ((edit_revision IS NULL OR edit_revision = '') AND revision = ?))", id, revision, revision)
 }
 
-// WithMCPClientRegistration serializes registration across replicas. Network work
-// in update must have a bounded context; no user grants are changed on failure.
+// WithMCPClientRegistration serializes registration across replicas using a
+// short-lived auth flow. Hold a database lock only to reserve the flow, never
+// while waiting for another replica or contacting the authorization server.
 func WithMCPClientRegistration(ctx context.Context, id, revision string, update func(*MCPServer) (string, error)) (*MCPServer, error) {
+	const purpose = "mcp_registration"
 	var current MCPServer
-	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
-			// Acquire SQLite's writer reservation before reading (it has no FOR UPDATE).
-			if err := tx.Model(&MCPServer{}).Where("id = ?", id).UpdateColumn("revision", gorm.Expr("revision")).Error; err != nil {
+	var claim *AuthFlow
+	for delay := 50 * time.Millisecond; claim == nil; delay = min(delay*2, time.Second) {
+		err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+				if err := tx.Model(&MCPServer{}).Where("id = ?", id).UpdateColumn("revision", gorm.Expr("revision")).Error; err != nil {
+					return err
+				}
+			}
+			if err := lockForUpdate(tx).First(&current, "id = ?", id).Error; err != nil {
 				return err
 			}
-		}
-		if err := lockForUpdate(tx).First(&current, "id = ?", id).Error; err != nil {
+			if current.Revision != revision || !current.Enabled {
+				return ErrMCPConflict
+			}
+			var count int64
+			if err := tx.Model(&AuthFlow{}).Where("purpose = ? AND provider = ? AND expires_at > ?", purpose, id, time.Now()).Count(&count).Error; err != nil {
+				return err
+			}
+			if count != 0 {
+				return nil
+			}
+			var err error
+			_, claim, err = createAuthFlowWithTx(tx, AuthFlowCreate{Purpose: purpose, Provider: id, ExpiresAt: time.Now().Add(30 * time.Second)})
 			return err
-		}
-		if current.Revision != revision || !current.Enabled {
-			return ErrMCPConflict
-		}
-		encrypted, err := update(&current)
+		})
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if encrypted == current.ClientCipher {
-			return nil
+		if claim == nil {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(delay):
+			}
 		}
+	}
+	// Only the owner can release its claim, including after cancellation.
+	defer func() {
+		if claim != nil {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			defer cancel()
+			DB.WithContext(cleanup).Where("id = ? AND token_hash = ?", claim.Id, claim.TokenHash).Delete(&AuthFlow{})
+		}
+	}()
+	encrypted, err := update(&current)
+	if err != nil || encrypted == current.ClientCipher {
+		return &current, err
+	}
+	expected := current.ManagementRevision()
+	err = DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		current.EditRevision = uuid.NewString()
 		updates := map[string]any{"client_cipher": encrypted, "edit_revision": current.EditRevision}
 		if current.ClientCipher != "" {
 			current.Revision = uuid.NewString()
 			updates["revision"] = current.Revision
-			if err := tx.Model(&MCPUserConnection{}).Where("server_id = ?", id).Updates(map[string]any{
+		}
+		// Compare the edit revision too: first registration preserves the
+		// authorization revision, and must not overwrite an intervening edit.
+		result := mcpManagementRevisionQuery(tx.Model(&MCPServer{}), id, expected).
+			Where("revision = ? AND enabled = ?", revision, true).Updates(updates)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return ErrMCPConflict
+		}
+		result = tx.Where("id = ? AND token_hash = ? AND expires_at > ?", claim.Id, claim.TokenHash, time.Now()).Delete(&AuthFlow{})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return ErrMCPConflict
+		}
+		if current.ClientCipher != "" {
+			return tx.Model(&MCPUserConnection{}).Where("server_id = ?", id).Updates(map[string]any{
 				"enabled": false, "grant_cipher": "", "revision": uuid.NewString(), "refresh_claim": "", "refresh_until": 0,
-			}).Error; err != nil {
-				return err
-			}
+			}).Error
 		}
-		if err := tx.Model(&MCPServer{}).Where("id = ?", id).Updates(updates).Error; err != nil {
-			return err
-		}
-		current.ClientCipher = encrypted
 		return nil
 	})
-	return &current, err
+	if err != nil {
+		return nil, err
+	}
+	claim = nil
+	current.ClientCipher = encrypted
+	return &current, nil
 }
 
 func DeleteMCPServer(id, revision string) error {
