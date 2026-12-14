@@ -18,7 +18,8 @@ trap 'rm -rf -- "$work"' EXIT
 
 # A release directory can also contain private configuration and backups.
 mkdir "$work/image"
-git -C "$repo" archive "$revision" LICENSE NOTICE THIRD-PARTY-LICENSES.md | tar -x -C "$work/image"
+git -C "$repo" -c tar.umask=0022 archive "$revision" LICENSE NOTICE THIRD-PARTY-LICENSES.md |
+    tar -xp -C "$work/image"
 install -m 0755 -- "$2" "$work/image/new-api"
 digest=$(sha256sum "$work/image/new-api")
 
