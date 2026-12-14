@@ -1,8 +1,11 @@
 package controller
 
 import (
+	"strings"
+
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	mcpsvc "github.com/QuantumNous/new-api/service/mcp"
 	"github.com/gin-gonic/gin"
 )
 
@@ -30,5 +33,10 @@ func ResolveModelCredential(c *gin.Context) {
 		return
 	}
 	model.RecordOperationAuditLog(c.GetInt("id"), c.GetInt("role"), "model credential resolved", c.ClientIP(), "integration.credential", map[string]any{"provider_id": req.ProviderID, "user_id": token.UserId, "token_id": token.Id}, nil, nil, c)
-	common.ApiSuccess(c, gin.H{"user_id": token.UserId, "token_id": token.Id, "key": "sk-" + token.Key})
+	data := gin.H{"user_id": token.UserId, "token_id": token.Id, "key": "sk-" + token.Key}
+	if mcpsvc.Enabled() {
+		wellKnown := strings.TrimRight(req.Issuer, "/") + "/.well-known/openid-configuration"
+		data["mcp_binding"] = mcpsvc.BindingFingerprint(req.ProviderID, wellKnown, req.Subject)
+	}
+	common.ApiSuccess(c, data)
 }

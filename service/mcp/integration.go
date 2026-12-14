@@ -2,6 +2,8 @@ package mcp
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/url"
 	"strconv"
 	"strings"
@@ -31,7 +33,14 @@ type IntegrationIdentity struct {
 	IssuerHash  string
 }
 
-func integrationForKey(user *model.User, token *model.Token) (*IntegrationIdentity, error) {
+// BindingFingerprint lets a backend pin a cached key to the identity it requested.
+// A provider account can be rebound without changing the underlying model token.
+func BindingFingerprint(providerID int, wellKnown, subject string) string {
+	digest := sha256.Sum256([]byte(strconv.Itoa(providerID) + "\x00" + wellKnown + "\x00" + subject))
+	return hex.EncodeToString(digest[:])
+}
+
+func integrationForKey(user *model.User, token *model.Token, expectedBinding string) (*IntegrationIdentity, error) {
 	denied := fail(403, "API key access is denied.")
 	var bindings []model.UserOAuthBinding
 	err := model.DB.Where("user_id = ? AND model_token_id = ?", user.Id, token.Id).Limit(2).Find(&bindings).Error
@@ -41,6 +50,9 @@ func integrationForKey(user *model.User, token *model.Token) (*IntegrationIdenti
 	binding := bindings[0]
 	provider, err := model.GetCustomOAuthProviderById(binding.ProviderId)
 	if err != nil || !provider.Enabled || provider.UserIdField != "sub" || provider.WellKnown == "" || provider.AccessPolicy != "" {
+		return nil, denied
+	}
+	if expectedBinding != "" && expectedBinding != BindingFingerprint(binding.ProviderId, provider.WellKnown, binding.ProviderUserId) {
 		return nil, denied
 	}
 	return &IntegrationIdentity{
@@ -63,7 +75,12 @@ func AuthenticateIntegration(c *gin.Context) (*IntegrationIdentity, error) {
 	if err != nil {
 		return nil, err
 	}
-	return integrationForKey(user, token)
+	// Older callers use a freshly resolved key without a binding precondition.
+	values := c.Request.Header.Values("X-MCP-Binding")
+	if len(values) > 1 || len(values) == 1 && values[0] == "" {
+		return nil, fail(403, "API key access is denied.")
+	}
+	return integrationForKey(user, token, c.GetHeader("X-MCP-Binding"))
 }
 
 type AuthorizationInput struct {
@@ -123,7 +140,7 @@ func NewIntegrationRequest(c *gin.Context, input AuthorizationInput) (*Integrati
 	if err != nil {
 		return nil, err
 	}
-	identity, err := integrationForKey(user, key)
+	identity, err := integrationForKey(user, key, "")
 	if err != nil || identity.TokenID != token.Id || identity.ProviderID != input.ProviderID ||
 		identity.SubjectHash != model.AccessTokenFingerprint(input.Subject) ||
 		identity.IssuerHash != model.AccessTokenFingerprint(strings.TrimRight(input.Issuer, "/")+"/.well-known/openid-configuration") {
@@ -160,7 +177,7 @@ func (request *IntegrationRequest) validateConsent() error {
 	if err != nil || user.Status != common.UserStatusEnabled {
 		return denied
 	}
-	current, err := integrationForKey(user, key)
+	current, err := integrationForKey(user, key, "")
 	if err != nil || *current != identity {
 		return denied
 	}
