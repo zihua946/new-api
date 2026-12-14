@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"gorm.io/gorm"
 )
 
 const modernProtocolVersion = "2026-07-28"
@@ -49,12 +50,14 @@ func CheckConnection(ctx context.Context, serverID string, identity model.AuthSe
 	if _, _, err = service.ValidateLoginSession(identity); err != nil {
 		return err
 	}
-	server, err := model.GetMCPServerForUser(serverID, identity.UserID)
+	server, row, err := model.GetMCPGatewayConnection(ctx, identity.UserID, serverID)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return fail(503, databaseError)
+	}
 	if err != nil || !server.Enabled {
 		return fail(404, "MCP server is unavailable.")
 	}
-	row, err := model.GetMCPConnection(identity.UserID, serverID)
-	if err != nil || row.ServerRevision != server.Revision {
+	if row.ServerRevision != server.Revision {
 		return fail(409, "Authorize this MCP server again.")
 	}
 	// Pausing preserves the grant. Reject before refresh or failure cleanup can
@@ -88,9 +91,11 @@ func CheckConnection(ctx context.Context, serverID string, identity model.AuthSe
 	if err = service.ValidateStepUpIdentity(identity); err != nil {
 		return err
 	}
-	currentServer, serverErr := model.GetMCPServerForUser(server.ID, identity.UserID)
-	current, connectionErr := model.GetMCPConnection(identity.UserID, server.ID)
-	if serverErr != nil || connectionErr != nil || !currentServer.Enabled || currentServer.Revision != server.Revision || !current.Enabled || current.ID != row.ID || current.Revision != row.Revision || current.GrantCipher != row.GrantCipher {
+	currentServer, current, readErr := model.GetMCPGatewayConnection(ctx, identity.UserID, server.ID)
+	if readErr != nil && !errors.Is(readErr, gorm.ErrRecordNotFound) {
+		return fail(503, databaseError)
+	}
+	if readErr != nil || !currentServer.Enabled || currentServer.Revision != server.Revision || !current.Enabled || current.ID != row.ID || current.Revision != row.Revision || current.GrantCipher != row.GrantCipher {
 		return model.ErrMCPConflict
 	}
 	headers := make(http.Header)

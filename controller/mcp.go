@@ -25,6 +25,9 @@ func mcpError(c *gin.Context, err error) {
 	switch {
 	case errors.As(err, &failure):
 		status, message = failure.Status, failure.Message
+		if failure.RetryAfter > 0 {
+			c.Header("Retry-After", strconv.Itoa(failure.RetryAfter))
+		}
 		if status < 400 || status > 599 {
 			status = 502
 		}

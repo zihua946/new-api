@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"gorm.io/gorm/logger"
 )
 
 var ErrMCPConflict = errors.New("MCP configuration changed. Reload and try again.")
@@ -123,6 +124,47 @@ func GetMCPConnection(userID int, serverID string) (*MCPUserConnection, error) {
 	var connection MCPUserConnection
 	err := DB.Where("user_id = ? AND server_id = ?", userID, serverID).First(&connection).Error
 	return &connection, err
+}
+
+// GetMCPPrincipal reads the key and its live owner together. Both models retain
+// GORM's soft-delete filters. Never log the bound API key, even on SQL errors.
+func GetMCPPrincipal(ctx context.Context, key string) (*User, *Token, error) {
+	db := DB.Session(&gorm.Session{Context: ctx, Logger: DB.Logger.LogMode(logger.Silent)})
+	owners := db.Model(&User{}).Select("id", "status", "auth_version")
+	var result struct {
+		Token
+		UserStatus  int
+		AuthVersion int64
+	}
+	err := db.Model(&Token{}).
+		Select("tokens.id, tokens.user_id, ?, tokens.status, tokens.expired_time, tokens.allow_ips, u.status AS user_status, u.auth_version", clause.Column{Table: "tokens", Name: "key"}).
+		Joins("LEFT JOIN (?) AS u ON u.id = tokens.user_id", owners).
+		Where(map[string]any{"key": key}).Take(&result).Error
+	user := &User{Id: result.UserId, Status: result.UserStatus, AuthVersion: result.AuthVersion}
+	return user, &result.Token, err
+}
+
+// GetMCPGatewayConnection reads only the fields needed to forward a request.
+// A missing membership leaves the connection empty, distinct from a hidden server.
+func GetMCPGatewayConnection(ctx context.Context, userID int, serverID string) (*MCPServer, *MCPUserConnection, error) {
+	db := DB.WithContext(ctx)
+	connections := db.Model(&MCPUserConnection{}).
+		Select("id", "server_id", "server_revision", "revision", "enabled", "grant_cipher", "refresh_claim").
+		Where("user_id = ? AND server_id = ?", userID, serverID)
+	var result struct {
+		MCPServer
+		Connection MCPUserConnection `gorm:"embedded;embeddedPrefix:conn_"`
+	}
+	err := db.Model(&MCPServer{}).
+		Select(`mcp_servers.id, mcp_servers.url, mcp_servers.gateway_path, mcp_servers.auth_mode,
+			mcp_servers.timeout, mcp_servers.enabled, mcp_servers.revision, mcp_servers.headers_cipher,
+			c.id AS conn_id, c.server_revision AS conn_server_revision, c.revision AS conn_revision,
+			c.enabled AS conn_enabled, c.grant_cipher AS conn_grant_cipher, c.refresh_claim AS conn_refresh_claim`).
+		Joins("LEFT JOIN (?) AS c ON c.server_id = mcp_servers.id", connections).
+		Where("mcp_servers.id = ? AND (owner_user_id = 0 OR owner_user_id = ?)", serverID, userID).
+		Take(&result).Error
+	result.Connection.UserID, result.Connection.ServerID = userID, result.ID
+	return &result.MCPServer, &result.Connection, err
 }
 
 func UpdateMCPServer(server *MCPServer, expected string) error {
@@ -243,18 +285,18 @@ func updateMCPConnection(tx *gorm.DB, row *MCPUserConnection, updates map[string
 // paused/resumed while the issuer rotated its refresh token. Disconnect/reset
 // clears the claim; configuration changes invalidate the server revision.
 // This write must never enable access or restore a previous connection revision.
-func FinishMCPRefresh(row *MCPUserConnection, grantCipher string, rejected bool) error {
+func FinishMCPRefresh(ctx context.Context, row *MCPUserConnection, grantCipher string, rejected bool) error {
 	if row.RefreshClaim == "" {
 		return ErrMCPConflict
 	}
 	updates := map[string]any{"grant_cipher": grantCipher, "refresh_claim": "", "refresh_until": 0}
 	if rejected {
-		updates["grant_cipher"], updates["enabled"] = "", false
+		updates["grant_cipher"], updates["enabled"], updates["auth_status"] = "", false, "reauthorize"
 	}
 	// An administrator can temporarily disable a server during rotation.
 	// Persist the new refresh token even then. Callers recheck enabled before use.
 	server := DB.Model(&MCPServer{}).Select("1").Where("id = ? AND revision = ?", row.ServerID, row.ServerRevision)
-	result := DB.Model(&MCPUserConnection{}).
+	result := DB.WithContext(ctx).Model(&MCPUserConnection{}).
 		Where("id = ? AND server_revision = ? AND refresh_claim = ? AND grant_cipher = ?", row.ID, row.ServerRevision, row.RefreshClaim, row.GrantCipher).
 		Where("EXISTS (?)", server).Updates(updates)
 	if result.Error != nil {

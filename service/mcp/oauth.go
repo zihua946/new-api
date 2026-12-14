@@ -29,6 +29,7 @@ type OAuthGrant struct {
 	AccessToken  string      `json:"access_token"`
 	RefreshToken string      `json:"refresh_token"`
 	ExpiresAt    int64       `json:"expires_at"`
+	RefreshAt    int64       `json:"refresh_at,omitempty"`
 	Scope        string      `json:"scope"`
 	Meta         discovery   `json:"metadata"`
 	Client       OAuthClient `json:"client"`
@@ -50,7 +51,12 @@ func (grant *OAuthGrant) state(now time.Time) oauthGrantState {
 		return grantValid
 	}
 	// The early refresh window only applies when the issuer provided a refresh token.
-	if grant.RefreshToken != "" && grant.ExpiresAt <= now.Add(oauthRefreshWindow).Unix() {
+	refreshAt := grant.RefreshAt
+	if refreshAt == 0 {
+		// Already saved grants lack the original lifetime.
+		refreshAt = grant.ExpiresAt - int64(oauthRefreshWindow/time.Second)
+	}
+	if grant.RefreshToken != "" && now.Unix() >= refreshAt {
 		return grantRefreshRequired
 	}
 	if grant.ExpiresAt <= now.Unix() {
@@ -313,9 +319,10 @@ func exchangeToken(ctx context.Context, grant *OAuthGrant, values url.Values) er
 	if token.AccessToken == "" || len(token.AccessToken) > 32768 || len(token.RefreshToken) > 32768 || !strings.EqualFold(token.TokenType, "Bearer") || strings.ContainsAny(token.AccessToken, " \r\n\t") || token.ExpiresIn != nil && (*token.ExpiresIn <= 0 || *token.ExpiresIn > 10*365*86400) {
 		return fail(502, "Invalid MCP OAuth token response.")
 	}
-	grant.AccessToken, grant.ExpiresAt = token.AccessToken, 0
+	grant.AccessToken, grant.ExpiresAt, grant.RefreshAt = token.AccessToken, 0, 0
 	if token.ExpiresIn != nil {
 		grant.ExpiresAt = time.Now().Unix() + *token.ExpiresIn
+		grant.RefreshAt = grant.ExpiresAt - min(int64(oauthRefreshWindow/time.Second), max(1, *token.ExpiresIn/10))
 	}
 	if token.RefreshToken != "" {
 		grant.RefreshToken = token.RefreshToken
@@ -353,63 +360,93 @@ func connectionToken(ctx context.Context, row *model.MCPUserConnection) (string,
 	case grantValid:
 		return grant.AccessToken, false, nil
 	}
-	result, err, _ := refreshes.Do(row.ID+":"+row.Revision, func() (any, error) {
-		current, err := model.GetMCPConnection(row.UserID, row.ServerID)
-		if err != nil || !current.Enabled || current.Revision != row.Revision {
-			return nil, fail(403, "Authorize this MCP server again.")
-		}
-		var grant OAuthGrant
-		if err = open(current.GrantCipher, "grant:"+row.ID, &grant); err != nil {
-			return nil, err
-		}
-		switch grant.state(time.Now()) {
-		case grantReauthorizationRequired:
-			return nil, fail(403, "Authorize this MCP server again.")
-		case grantValid:
-			return refreshedToken{grant.AccessToken, current.GrantCipher}, nil
-		}
-		claim := uuid.NewString()
-		write := model.DB.Model(&model.MCPUserConnection{}).Where("id = ? AND revision = ? AND grant_cipher = ? AND enabled = ?", current.ID, current.Revision, current.GrantCipher, true).
-			Where("refresh_claim = ? OR refresh_until < ?", "", time.Now().Unix()).Updates(map[string]any{"refresh_claim": claim, "refresh_until": time.Now().Add(45 * time.Second).Unix()})
-		if write.Error != nil {
-			return nil, write.Error
-		}
-		if write.RowsAffected != 1 {
-			return nil, fail(503, "MCP authorization is refreshing. Retry shortly.")
-		}
-		current.RefreshClaim = claim
-		err = exchangeToken(ctx, &grant, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {grant.RefreshToken}})
-		if err != nil {
-			invalidated, repairErr := invalidateRejectedOAuthClient(ctx, current.ServerID, current.ServerRevision, grant.Client, err)
-			if repairErr != nil {
-				return nil, repairErr
-			}
-			if invalidated {
-				return nil, fail(403, "Authorize this MCP server again.")
-			}
-			var failure *Failure
-			rejected := errors.As(err, &failure) && (failure.Status == 400 || failure.Status == 401)
-			if saveErr := model.FinishMCPRefresh(current, current.GrantCipher, rejected); saveErr != nil {
-				return nil, saveErr
-			}
-			if rejected {
-				return nil, fail(403, "Authorize this MCP server again.")
-			}
-			return nil, fail(503, "MCP upstream request failed.")
-		}
-		encrypted, err := seal(grant, "grant:"+current.ID)
-		if err != nil {
-			return nil, err
-		}
-		if err = model.FinishMCPRefresh(current, encrypted, false); err != nil {
-			return nil, err
-		}
-		return refreshedToken{grant.AccessToken, encrypted}, nil
-	})
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return "", true, err
 	}
-	refreshed := result.(refreshedToken)
-	row.GrantCipher, row.RefreshClaim = refreshed.grantCipher, ""
-	return refreshed.accessToken, true, nil
+	// The issuer can consume a rotating token before the first caller leaves.
+	// A caller owns only its wait, never the shared exchange or its commit.
+	snapshot := *row
+	done := refreshes.DoChan(row.ID+":"+row.Revision, func() (any, error) {
+		return refreshGrant(snapshot)
+	})
+	select {
+	case <-ctx.Done():
+		return "", true, ctx.Err()
+	case result := <-done:
+		if result.Err != nil {
+			return "", true, result.Err
+		}
+		refreshed := result.Val.(refreshedToken)
+		row.GrantCipher, row.RefreshClaim = refreshed.grantCipher, ""
+		return refreshed.accessToken, true, nil
+	}
+}
+
+func refreshGrant(row model.MCPUserConnection) (any, error) {
+	// Leave time for persistence after the token endpoint's 20s deadline and
+	// finish before the 45s cross-instance claim expires.
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	defer cancel()
+	server, current, err := model.GetMCPGatewayConnection(ctx, row.UserID, row.ServerID)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, fail(503, databaseError)
+	}
+	if err != nil || !server.Enabled || server.Revision != row.ServerRevision || !current.Enabled ||
+		current.ID != row.ID || current.Revision != row.Revision || current.ServerRevision != server.Revision {
+		return nil, fail(403, "Authorize this MCP server again.")
+	}
+	var grant OAuthGrant
+	if err = open(current.GrantCipher, "grant:"+row.ID, &grant); err != nil {
+		return nil, err
+	}
+	switch grant.state(time.Now()) {
+	case grantReauthorizationRequired:
+		return nil, fail(403, "Authorize this MCP server again.")
+	case grantValid:
+		return refreshedToken{grant.AccessToken, current.GrantCipher}, nil
+	}
+	claim := uuid.NewString()
+	write := model.DB.WithContext(ctx).Model(&model.MCPUserConnection{}).Where("id = ? AND revision = ? AND grant_cipher = ? AND enabled = ?", current.ID, current.Revision, current.GrantCipher, true).
+		Where("refresh_claim = ? OR refresh_until < ?", "", time.Now().Unix()).Updates(map[string]any{"refresh_claim": claim, "refresh_until": time.Now().Add(45 * time.Second).Unix()})
+	if write.Error != nil {
+		return nil, write.Error
+	}
+	if write.RowsAffected != 1 {
+		return nil, fail(503, "MCP authorization is refreshing. Retry shortly.")
+	}
+	current.RefreshClaim = claim
+	err = exchangeToken(ctx, &grant, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {grant.RefreshToken}})
+	if err != nil {
+		invalidated, repairErr := invalidateRejectedOAuthClient(ctx, current.ServerID, current.ServerRevision, grant.Client, err)
+		if repairErr != nil {
+			return nil, repairErr
+		}
+		if invalidated {
+			return nil, fail(403, "Authorize this MCP server again.")
+		}
+		var failure *Failure
+		rejected := errors.As(err, &failure) && failure.oauthError == "invalid_grant"
+		if saveErr := model.FinishMCPRefresh(ctx, current, current.GrantCipher, rejected); saveErr != nil {
+			return nil, saveErr
+		}
+		if rejected {
+			return nil, fail(403, "Authorize this MCP server again.")
+		}
+		if failure != nil && (failure.Status == 400 || failure.Status == 401) {
+			return nil, &Failure{Status: 502, Message: "MCP authorization request was rejected.", oauthError: failure.oauthError}
+		}
+		transient := &Failure{Status: 503, Message: "MCP upstream request failed."}
+		if failure != nil {
+			transient.RetryAfter = failure.RetryAfter
+		}
+		return nil, transient
+	}
+	encrypted, err := seal(grant, "grant:"+current.ID)
+	if err != nil {
+		return nil, err
+	}
+	if err = model.FinishMCPRefresh(ctx, current, encrypted, false); err != nil {
+		return nil, err
+	}
+	return refreshedToken{grant.AccessToken, encrypted}, nil
 }

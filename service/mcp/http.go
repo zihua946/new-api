@@ -98,14 +98,27 @@ func requestJSON(ctx context.Context, method, target string, body io.Reader, hea
 	data, err := io.ReadAll(io.LimitReader(response.Body, (128<<10)+1))
 	if response.StatusCode != 200 && response.StatusCode != 201 {
 		failure := &Failure{Status: response.StatusCode, Message: "MCP authorization request was rejected."}
-		// Only an explicit OAuth error from an unsuccessful response can reject a
-		// client. Never infer deletion from a bare HTTP status or error description.
+		if response.StatusCode == 429 || response.StatusCode == 503 {
+			value := response.Header.Get("Retry-After")
+			seconds, parseErr := strconv.Atoi(value)
+			if parseErr != nil {
+				if until, err := http.ParseTime(value); err == nil {
+					seconds = int(time.Until(until)/time.Second) + 1
+				}
+			}
+			failure.RetryAfter = min(3600, max(0, seconds))
+		}
+		// Only explicit OAuth errors can invalidate a client or a grant.
+		// Never retain upstream descriptions, arbitrary strings or credentials.
 		if err == nil && len(data) <= 128<<10 && (response.StatusCode == 400 || response.StatusCode == 401) {
 			var body struct {
 				Error string `json:"error"`
 			}
-			if common.Unmarshal(data, &body) == nil && body.Error == "invalid_client" {
-				failure.oauthError = body.Error
+			if common.Unmarshal(data, &body) == nil {
+				switch body.Error {
+				case "invalid_client", "invalid_grant", "invalid_scope", "invalid_request":
+					failure.oauthError = body.Error
+				}
 			}
 		}
 		return failure

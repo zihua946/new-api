@@ -15,9 +15,11 @@ import (
 )
 
 const MaxBody = 2 << 20
+const databaseError = "Database error, please contact the administrator"
 
 type Failure struct {
 	Status     int
+	RetryAfter int
 	Message    string
 	oauthError string
 	challenge  *oauthChallenge
@@ -127,6 +129,8 @@ func endpoint(value string) (*url.URL, error) {
 // ErrorCode gives clients a stable decision independent of localized messages.
 func ErrorCode(status int, message string) string {
 	switch message {
+	case databaseError:
+		return "MCP_DATABASE_UNAVAILABLE"
 	case "Authorize this MCP server in the marketplace first.", "Authorize this MCP server again.":
 		return "MCP_AUTHORIZATION_REQUIRED"
 	case "MCP upstream access denied.":

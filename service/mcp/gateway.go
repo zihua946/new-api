@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,7 +17,6 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 type sessionHandle struct {
@@ -48,7 +48,7 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc) {
 		return
 	}
 	key := strings.TrimPrefix(parts[1], "sk-")
-	user, token, err := gatewayPrincipal(c, key)
+	user, token, err := gatewayPrincipal(c.Request.Context(), c.ClientIP(), key)
 	if err != nil {
 		GatewayError(c, err)
 		return
@@ -106,13 +106,16 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc) {
 		}
 		c.Request.Body = io.NopCloser(bytes.NewReader(body))
 	}
-	server, err := model.GetMCPServerForUser(id, user.Id)
+	server, row, err := model.GetMCPGatewayConnection(c.Request.Context(), user.Id, id)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		GatewayError(c, fail(503, databaseError))
+		return
+	}
 	if err != nil || !server.Enabled || requestPath != "/mcp"+server.GatewayPath+"/"+server.ID {
 		GatewayError(c, fail(404, "MCP server is unavailable."))
 		return
 	}
-	row, err := model.GetMCPConnection(user.Id, server.ID)
-	if err != nil || !row.Enabled || row.ServerRevision != server.Revision {
+	if !row.Enabled || row.ServerRevision != server.Revision {
 		GatewayError(c, fail(403, "Authorize this MCP server in the marketplace first."))
 		return
 	}
@@ -126,7 +129,7 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc) {
 		return
 	}
 	if refresh {
-		currentUser, currentToken, err := gatewayPrincipal(c, key)
+		currentUser, currentToken, err := gatewayPrincipal(c.Request.Context(), c.ClientIP(), key)
 		if err != nil {
 			GatewayError(c, err)
 			return
@@ -135,9 +138,12 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc) {
 			GatewayError(c, fail(403, "API key access is denied."))
 			return
 		}
-		currentServer, serverErr := model.GetMCPServerForUser(server.ID, user.Id)
-		current, connectionErr := model.GetMCPConnection(user.Id, server.ID)
-		if serverErr != nil || connectionErr != nil || !currentServer.Enabled || currentServer.Revision != server.Revision || !current.Enabled || current.ID != row.ID || current.Revision != row.Revision || current.ServerRevision != server.Revision {
+		currentServer, current, err := model.GetMCPGatewayConnection(c.Request.Context(), user.Id, server.ID)
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			GatewayError(c, fail(503, databaseError))
+			return
+		}
+		if err != nil || !currentServer.Enabled || currentServer.Revision != server.Revision || !current.Enabled || current.ID != row.ID || current.Revision != row.Revision || current.ServerRevision != server.Revision {
 			GatewayError(c, fail(403, "Authorize this MCP server again."))
 			return
 		}
@@ -261,19 +267,15 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc) {
 	proxy.ServeHTTP(c.Writer, c.Request.WithContext(ctx))
 }
 
-func gatewayPrincipal(c *gin.Context, key string) (*model.User, *model.Token, error) {
-	// Authenticate against live records without touching model billing/cache
-	// state. SQL errors must not print a usable API key in bound parameters.
-	token := &model.Token{}
-	err := model.DB.Session(&gorm.Session{Logger: model.DB.Logger.LogMode(logger.Silent)}).Where(map[string]any{"key": key}).First(token).Error
+func gatewayPrincipal(ctx context.Context, clientIP, key string) (*model.User, *model.Token, error) {
+	user, token, err := model.GetMCPPrincipal(ctx, key)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil, fail(503, databaseError)
+	}
 	if err != nil || !gatewayKeyActive(token) || model.AccessTokenFingerprint(key) != model.AccessTokenFingerprint(token.Key) {
 		return nil, nil, fail(401, "A valid API key is required.")
 	}
-	if !gatewayIPAllowed(c, token) {
-		return nil, nil, fail(403, "API key access is denied.")
-	}
-	user, err := model.GetUserById(token.UserId, false)
-	if err != nil || user.Status != common.UserStatusEnabled {
+	if user.Id <= 0 || user.Status != common.UserStatusEnabled || !gatewayIPAllowed(clientIP, token) {
 		return nil, nil, fail(403, "API key access is denied.")
 	}
 	return user, token, nil
@@ -283,12 +285,12 @@ func gatewayKeyActive(token *model.Token) bool {
 	return token.Status == common.TokenStatusEnabled && (token.ExpiredTime == -1 || token.ExpiredTime > time.Now().Unix())
 }
 
-func gatewayIPAllowed(c *gin.Context, token *model.Token) bool {
+func gatewayIPAllowed(clientIP string, token *model.Token) bool {
 	allowed := token.GetIpLimits()
 	if len(allowed) == 0 {
 		return true
 	}
-	ip := net.ParseIP(c.ClientIP())
+	ip := net.ParseIP(clientIP)
 	return ip != nil && common.IsIpInCIDRList(ip, allowed)
 }
 
@@ -303,12 +305,17 @@ func GatewayError(c *gin.Context, err error) {
 	if status == 401 {
 		c.Header("WWW-Authenticate", `Bearer realm="new-api-mcp"`)
 	}
-	if status == 503 {
+	if failure != nil && failure.RetryAfter > 0 {
+		c.Header("Retry-After", strconv.Itoa(failure.RetryAfter))
+	} else if status == 503 {
 		c.Header("Retry-After", "2")
 	}
 	c.Header("Cache-Control", "no-store")
 	id, _ := c.Get("mcp_rpc_id")
 	code := ErrorCode(status, message)
 	c.Set("mcp_error_code", code)
+	if message == databaseError {
+		message = i18n.MsgDatabaseError
+	}
 	c.AbortWithStatusJSON(status, gin.H{"jsonrpc": "2.0", "id": id, "error": gin.H{"code": -32000, "message": i18n.T(c, message), "data": gin.H{"code": code}}})
 }

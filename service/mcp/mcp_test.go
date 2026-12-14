@@ -254,6 +254,9 @@ func mockUpstream(t *testing.T) *upstream {
 			} else {
 				refreshCount := up.Refreshes.Add(1)
 				if status := up.TokenFailure.Load(); status != 0 {
+					if status == 429 {
+						w.Header().Set("Retry-After", "23")
+					}
 					w.WriteHeader(int(status))
 					writeJSON(t, w, map[string]any{"error": up.TokenError})
 					return
@@ -1208,25 +1211,43 @@ func TestMCPManagementEditProofRejectsChangedBodyAndReplay(t *testing.T) {
 }
 
 func TestMCPRefreshRejectionRevokesGrantButTransientFailureAllowsRetry(t *testing.T) {
-	for _, status := range []int{400, 503} {
-		t.Run(fmt.Sprint(status), func(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		code   string
+		want   int
+	}{
+		{400, "invalid_grant", 403},
+		{400, "invalid_request", 502},
+		{400, "invalid_scope", 502},
+		{401, "", 502},
+		{429, "invalid_grant", 503},
+		{503, "invalid_grant", 503},
+	} {
+		t.Run(fmt.Sprintf("%d/%s", tc.status, tc.code), func(t *testing.T) {
 			user, proof := fixture(t)
 			up := mockUpstream(t)
 			up.Expires.Store(1)
 			server := addServer(t, up.URL+"/mcp", "oauth")
 			complete(t, server, start(t, server, proof, up), up)
 			engine, key := gateway(t, user.Id)
-			up.TokenFailure.Store(int32(status))
+			up.TokenError = tc.code
+			up.TokenFailure.Store(int32(tc.status))
 			response := invoke(engine, server.ID, key, "tools/call", "")
+			assert.Equal(t, tc.want, response.Code)
+			if tc.status == 429 {
+				assert.Equal(t, "23", response.Header().Get("Retry-After"))
+			}
 			assert.EqualValues(t, 0, up.Calls.Load())
 			row, err := model.GetMCPConnection(user.Id, server.ID)
 			require.NoError(t, err)
-			if status == 400 {
-				assert.Equal(t, 403, response.Code)
+			assert.Empty(t, row.RefreshClaim)
+			if tc.want == 403 {
 				assert.False(t, row.Enabled)
 				assert.Empty(t, row.GrantCipher)
+				view, err := mcp.ConnectionStatus(user.Id, server)
+				require.NoError(t, err)
+				assert.Equal(t, "reauthorize", view.AuthorizationStatus)
 			} else {
-				assert.Equal(t, 503, response.Code)
 				assert.True(t, row.Enabled)
 				assert.NotEmpty(t, row.GrantCipher)
 				up.TokenFailure.Store(0)
@@ -1331,6 +1352,9 @@ func TestMCPResumeSkipsClientManagement(t *testing.T) {
 			before, err := model.GetMCPConnection(user.Id, server.ID)
 			require.NoError(t, err)
 			up.ManagementStatus, up.ManagementError = 401, "invalid_token"
+			if tc.refreshFailure == 400 {
+				up.TokenError = "invalid_grant"
+			}
 			up.TokenFailure.Store(tc.refreshFailure)
 			up.Expires.Store(3600)
 			resumed, err := mcp.StartConnection(context.Background(), server.ID, identity.AuthSessionIdentity)
@@ -3378,7 +3402,7 @@ func TestMCPGatewayConnectionReuseAndCallLogs(t *testing.T) {
 		queries.Store(0)
 		engine.ServeHTTP(rec, req)
 		require.Equal(t, 200, rec.Code)
-		assert.LessOrEqual(t, queries.Load(), int32(4), "a call without OAuth refresh should not repeat authorization queries")
+		assert.EqualValues(t, 2, queries.Load(), "each call reads live credentials and live server access")
 		assert.Contains(t, rec.Body.String(), "sensitive-result")
 		logged := logs.String()
 		assert.Contains(t, logged, `"tool_outcome":"`+tc.outcome+`"`)
@@ -3394,4 +3418,124 @@ func TestMCPGatewayConnectionReuseAndCallLogs(t *testing.T) {
 	defer mu.Unlock()
 	require.Len(t, addresses, 4)
 	assert.Equal(t, addresses[0], addresses[1], "requests to one origin should reuse TCP without sharing credentials")
+}
+
+func TestMCPRefreshSurvivesCallerCancellation(t *testing.T) {
+	user, identity := fixture(t)
+	up := mockUpstream(t)
+	up.RotateRefresh = true
+	up.Expires.Store(1)
+	up.refreshStarted, up.refreshContinue = make(chan struct{}), make(chan struct{})
+	server := addServer(t, up.Resource, "oauth")
+	complete(t, server, start(t, server, identity, up), up)
+	up.Expires.Store(30)
+	engine, key := gateway(t, user.Id)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/mcp/"+server.ID,
+		strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call"}`))
+	req.Header.Set("Authorization", "Bearer "+key)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		engine.ServeHTTP(httptest.NewRecorder(), req)
+	}()
+	select {
+	case <-up.refreshStarted:
+	case <-done:
+		t.Fatal("request returned before token rotation")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Error("canceled caller still waiting for the issuer")
+	}
+	close(up.refreshContinue)
+	// Join the pending exchange or read its committed grant. A new token
+	// with a 30s lifetime must not be refreshed immediately.
+	for range 2 {
+		res := invoke(engine, server.ID, key, "tools/list", "")
+		require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+	}
+	assert.EqualValues(t, 1, up.Refreshes.Load())
+	assert.EqualValues(t, 2, up.Calls.Load(), "the canceled call must never reach the tool")
+}
+
+func TestMCPScopeUpgradePreservesRequestedPermissions(t *testing.T) {
+	user, identity := fixture(t)
+	up := mockUpstream(t)
+	up.AnonymousHandshake, up.ToolAuthStatus = true, http.StatusForbidden
+	challenge := `Bearer error="insufficient_scope", resource_metadata="` + up.URL + `/protected-tools", scope="`
+	server := addServer(t, up.Resource, "auto")
+	_, err := mcp.StartConnection(t.Context(), server.ID, identity.AuthSessionIdentity)
+	require.NoError(t, err)
+	engine, key := gateway(t, user.Id)
+	up.RejectAccess.Store(true)
+	for _, tc := range []struct{ requested, want string }{
+		{"files:read", "files:read"},
+		{"files:write files:write", "files:read files:write"},
+		{"files:read files:list", "files:read files:write files:list"},
+	} {
+		up.ToolChallenge = challenge + tc.requested + `"`
+		res := invoke(engine, server.ID, key, "tools/call", "")
+		require.Equal(t, http.StatusForbidden, res.Code)
+		flow := start(t, server, identity, up)
+		u, err := url.Parse(flow.URL)
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, u.Query().Get("scope"))
+		complete(t, server, flow, up)
+	}
+	repeated := invoke(engine, server.ID, key, "tools/call", "")
+	assert.Equal(t, http.StatusForbidden, repeated.Code)
+	assert.Contains(t, repeated.Body.String(), "MCP_UPSTREAM_FORBIDDEN")
+	up.RejectAccess.Store(false)
+	assert.Equal(t, http.StatusOK, invoke(engine, server.ID, key, "tools/list", "").Code)
+	assert.EqualValues(t, 5, up.ToolRequests.Load(), "no automatic tool replay")
+	require.NoError(t, model.DisconnectMCPConnection(user.Id, server.ID))
+	_, err = mcp.StartConnection(t.Context(), server.ID, identity.AuthSessionIdentity)
+	require.NoError(t, err)
+	up.ToolChallenge = challenge + "new:read" + `"`
+	require.Equal(t, http.StatusForbidden, invoke(engine, server.ID, key, "tools/call", "").Code)
+	u, err := url.Parse(start(t, server, identity, up).URL)
+	require.NoError(t, err)
+	assert.Equal(t, "new:read", u.Query().Get("scope"))
+}
+
+func TestMCPGatewayLookupFailures(t *testing.T) {
+	user, identity := fixture(t)
+	up := mockUpstream(t)
+	server := addServer(t, up.Resource, "none")
+	_, err := mcp.StartConnection(t.Context(), server.ID, identity.AuthSessionIdentity)
+	require.NoError(t, err)
+	engine, key := gateway(t, user.Id)
+	var failRead int
+	require.NoError(t, model.DB.Callback().Query().Before("gorm:query").Register("simulate_gateway_outage", func(db *gorm.DB) {
+		switch db.Statement.Model.(type) {
+		case *model.Token:
+			if failRead == 1 {
+				db.AddError(errors.New("token lookup failure"))
+			}
+		case *model.MCPServer:
+			if failRead == 2 {
+				db.AddError(errors.New("server lookup failure"))
+			}
+		}
+	}))
+	for _, read := range []int{1, 2} {
+		failRead = read
+		req := httptest.NewRequest(http.MethodGet, "/mcp/"+server.ID, nil)
+		req.Header.Set("Authorization", "Bearer "+key)
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+		assert.Contains(t, rec.Body.String(), "MCP_DATABASE_UNAVAILABLE")
+		assert.NotContains(t, rec.Body.String(), "lookup failure")
+	}
+	failRead = 0
+	require.NoError(t, model.DB.Delete(user).Error)
+	assert.Equal(t, http.StatusForbidden, invoke(engine, server.ID, key, "tools/list", "").Code)
+	require.NoError(t, model.DB.Where("user_id = ?", user.Id).Delete(&model.Token{}).Error)
+	assert.Equal(t, http.StatusUnauthorized, invoke(engine, server.ID, key, "tools/list", "").Code)
+	assert.Zero(t, up.Calls.Load())
 }

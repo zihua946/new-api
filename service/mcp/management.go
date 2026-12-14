@@ -129,6 +129,9 @@ func serverView(server *model.MCPServer, row *model.MCPUserConnection, base stri
 				view.CheckStatus = "error"
 			}
 		}
+		if row.AuthStatus == "reauthorize" {
+			view.AuthorizationStatus = "reauthorize"
+		}
 		if row.AuthStatus == "none" || row.AuthStatus == "" && row.Enabled && row.GrantCipher == "" {
 			view.AuthorizationStatus = "not_required"
 		}

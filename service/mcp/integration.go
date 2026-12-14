@@ -59,7 +59,7 @@ func AuthenticateIntegration(c *gin.Context) (*IntegrationIdentity, error) {
 	if !ok || key == "" {
 		return nil, fail(401, "A valid API key is required.")
 	}
-	user, token, err := gatewayPrincipal(c, key)
+	user, token, err := gatewayPrincipal(c.Request.Context(), c.ClientIP(), key)
 	if err != nil {
 		return nil, err
 	}
@@ -119,7 +119,7 @@ func NewIntegrationRequest(c *gin.Context, input AuthorizationInput) (*Integrati
 	if err != nil {
 		return nil, denied
 	}
-	user, key, err := gatewayPrincipal(c, token.Key)
+	user, key, err := gatewayPrincipal(c.Request.Context(), c.ClientIP(), token.Key)
 	if err != nil {
 		return nil, err
 	}

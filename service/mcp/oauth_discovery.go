@@ -103,6 +103,12 @@ func bearerParameters(values []string) map[string]string {
 type oauthChallenge struct {
 	Metadata string
 	Scope    string
+	stepUp   bool
+	// Only carry previously requested scopes through re-discovery of the same
+	// issuer and resource. The envelope is bound to one connection and revision.
+	PreviousScopes string `json:",omitempty"`
+	Issuer         string `json:",omitempty"`
+	Resource       string `json:",omitempty"`
 }
 
 func authorizationChallenge(status int, headers http.Header) *oauthChallenge {
@@ -125,10 +131,37 @@ func authorizationChallenge(status int, headers http.Header) *oauthChallenge {
 	if len(params["resource_metadata"]) > 4096 || len(params["scope"]) > 8192 || strings.ContainsAny(params["scope"], "\r\n\t") {
 		return nil
 	}
-	return &oauthChallenge{Metadata: params["resource_metadata"], Scope: params["scope"]}
+	return &oauthChallenge{Metadata: params["resource_metadata"], Scope: params["scope"], stepUp: params["error"] == "insufficient_scope"}
+}
+
+func scopeUnion(previous, required string) string {
+	seen := make(map[string]bool)
+	var scopes []string
+	for scope := range strings.FieldsSeq(previous + " " + required) {
+		if !seen[scope] {
+			seen[scope] = true
+			scopes = append(scopes, scope)
+		}
+	}
+	return strings.Join(scopes, " ")
 }
 
 func requireReauthorization(row *model.MCPUserConnection, challenge *oauthChallenge) error {
+	if challenge.stepUp && row.GrantCipher != "" {
+		var grant OAuthGrant
+		if err := open(row.GrantCipher, "grant:"+row.ID, &grant); err != nil {
+			return err
+		}
+		previous := scopeUnion("", grant.Meta.Scopes)
+		union := scopeUnion(previous, challenge.Scope)
+		// A repeated challenge cannot be satisfied by requesting the same
+		// permissions again. Leave other authorized tools usable.
+		if len(union) > 8192 || challenge.Scope != "" && union == previous {
+			return fail(http.StatusForbidden, "MCP upstream access denied.")
+		}
+		challenge.PreviousScopes = previous
+		challenge.Issuer, challenge.Resource = grant.Meta.Issuer, grant.Meta.Resource
+	}
 	encrypted, err := seal(challenge, "challenge:"+row.ID)
 	if err != nil {
 		return err
@@ -251,6 +284,9 @@ func discover(ctx context.Context, server *model.MCPServer, challenge *oauthChal
 		}
 	}
 	scopes := params["scope"]
+	if challenge != nil && challenge.Issuer == issuer && challenge.Resource == resource.Resource {
+		scopes = scopeUnion(challenge.PreviousScopes, scopes)
+	}
 	if scopes == "" {
 		scopes = strings.Join(resource.Scopes, " ")
 	}
@@ -422,6 +458,9 @@ func oauthClient(ctx context.Context, server *model.MCPServer, meta *discovery) 
 		return nil, err
 	}
 	registered := result.(oauthClientRegistration)
+	if registered.Client.Issuer != meta.Issuer {
+		return nil, model.ErrMCPConflict
+	}
 	server.Revision = registered.Revision
 	// Management credentials belong only to the server registration, not user grants.
 	client := *registered.Client
