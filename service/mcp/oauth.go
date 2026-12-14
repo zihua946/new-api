@@ -20,7 +20,10 @@ import (
 	"gorm.io/gorm"
 )
 
-const flowPurpose = "mcp_oauth"
+const (
+	flowPurpose        = "mcp_oauth"
+	oauthRefreshWindow = 30 * time.Second
+)
 
 type OAuthGrant struct {
 	AccessToken  string      `json:"access_token"`
@@ -29,6 +32,31 @@ type OAuthGrant struct {
 	Scope        string      `json:"scope"`
 	Meta         discovery   `json:"metadata"`
 	Client       OAuthClient `json:"client"`
+}
+
+type oauthGrantState uint8
+
+const (
+	grantReauthorizationRequired oauthGrantState = iota
+	grantValid
+	grantRefreshRequired
+)
+
+func (grant *OAuthGrant) state(now time.Time) oauthGrantState {
+	if grant.AccessToken == "" {
+		return grantReauthorizationRequired
+	}
+	if grant.ExpiresAt == 0 {
+		return grantValid
+	}
+	// The early refresh window only applies when the issuer provided a refresh token.
+	if grant.RefreshToken != "" && grant.ExpiresAt <= now.Add(oauthRefreshWindow).Unix() {
+		return grantRefreshRequired
+	}
+	if grant.ExpiresAt <= now.Unix() {
+		return grantReauthorizationRequired
+	}
+	return grantValid
 }
 
 type oauthFlow struct {
@@ -92,8 +120,7 @@ func startConnection(ctx context.Context, serverID string, identity model.AuthSe
 	// Token refresh remains in connectionToken, shared by checks and gateway calls.
 	if challenge == nil && membership.ServerRevision == server.Revision && membership.GrantCipher != "" {
 		var grant OAuthGrant
-		if open(membership.GrantCipher, "grant:"+membership.ID, &grant) == nil && grant.AccessToken != "" &&
-			(grant.ExpiresAt == 0 || grant.ExpiresAt > time.Now().Add(30*time.Second).Unix() || grant.RefreshToken != "") {
+		if open(membership.GrantCipher, "grant:"+membership.ID, &grant) == nil && grant.state(time.Now()) != grantReauthorizationRequired {
 			if err = service.ValidateStepUpIdentity(identity); err != nil {
 				return nil, err
 			}
@@ -313,10 +340,10 @@ func connectionToken(ctx context.Context, row *model.MCPUserConnection) (string,
 	if err := open(row.GrantCipher, "grant:"+row.ID, &grant); err != nil {
 		return "", false, err
 	}
-	if grant.AccessToken == "" {
+	switch grant.state(time.Now()) {
+	case grantReauthorizationRequired:
 		return "", false, fail(403, "Authorize this MCP server again.")
-	}
-	if grant.ExpiresAt == 0 || grant.ExpiresAt > time.Now().Add(30*time.Second).Unix() {
+	case grantValid:
 		return grant.AccessToken, false, nil
 	}
 	result, err, _ := refreshes.Do(row.ID+":"+row.Revision, func() (any, error) {
@@ -324,14 +351,15 @@ func connectionToken(ctx context.Context, row *model.MCPUserConnection) (string,
 		if err != nil || !current.Enabled || current.Revision != row.Revision {
 			return nil, fail(403, "Authorize this MCP server again.")
 		}
+		var grant OAuthGrant
 		if err = open(current.GrantCipher, "grant:"+row.ID, &grant); err != nil {
 			return nil, err
 		}
-		if grant.ExpiresAt == 0 || grant.ExpiresAt > time.Now().Add(30*time.Second).Unix() {
-			return grant.AccessToken, nil
-		}
-		if grant.RefreshToken == "" {
+		switch grant.state(time.Now()) {
+		case grantReauthorizationRequired:
 			return nil, fail(403, "Authorize this MCP server again.")
+		case grantValid:
+			return grant.AccessToken, nil
 		}
 		claim := uuid.NewString()
 		write := model.DB.Model(&model.MCPUserConnection{}).Where("id = ? AND revision = ? AND grant_cipher = ? AND enabled = ?", current.ID, current.Revision, current.GrantCipher, true).

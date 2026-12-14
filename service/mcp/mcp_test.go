@@ -110,6 +110,7 @@ type upstream struct {
 	Exchanges             atomic.Int32
 	Refreshes             atomic.Int32
 	RotateRefresh         bool
+	OmitRefreshToken      bool
 	Calls                 atomic.Int32
 	Expires               atomic.Int64
 	TokenFailure          atomic.Int32
@@ -282,7 +283,11 @@ func mockUpstream(t *testing.T) *upstream {
 				}
 				access = "upstream-refreshed"
 			}
-			writeJSON(t, w, map[string]any{"access_token": access, "refresh_token": refreshToken, "token_type": "Bearer", "expires_in": up.Expires.Load()})
+			reply := map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": up.Expires.Load()}
+			if !up.OmitRefreshToken {
+				reply["refresh_token"] = refreshToken
+			}
+			writeJSON(t, w, reply)
 		default:
 			w.WriteHeader(404)
 		}
@@ -1302,18 +1307,22 @@ func TestMCPPauseResumeAndReset(t *testing.T) {
 
 func TestMCPResumeSkipsClientManagement(t *testing.T) {
 	for _, tc := range []struct {
-		name           string
-		expires        int64
-		refreshFailure int32
+		name             string
+		expires          int64
+		refreshFailure   int32
+		omitRefreshToken bool
+		wantRefreshes    int32
 	}{
-		{"valid grant", 3600, 0},
-		{"expiring grant refreshes", 1, 0},
-		{"rejected refresh requires authorization", 1, 400},
-		{"temporary refresh failure preserves grant", 1, 503},
+		{name: "valid grant", expires: 3600},
+		{name: "expiring grant without a refresh token", expires: 30, omitRefreshToken: true},
+		{name: "expiring grant refreshes", expires: 1, wantRefreshes: 1},
+		{name: "rejected refresh requires authorization", expires: 1, refreshFailure: 400, wantRefreshes: 1},
+		{name: "temporary refresh failure preserves grant", expires: 1, refreshFailure: 503, wantRefreshes: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			user, identity := fixture(t)
 			up := mockUpstream(t)
+			up.OmitRefreshToken = tc.omitRefreshToken
 			up.Expires.Store(tc.expires)
 			server := addServer(t, up.URL+"/mcp", "auto")
 			complete(t, server, start(t, server, identity, up), up)
@@ -1325,7 +1334,13 @@ func TestMCPResumeSkipsClientManagement(t *testing.T) {
 			up.Expires.Store(3600)
 			resumed, err := mcp.StartConnection(context.Background(), server.ID, identity.AuthSessionIdentity)
 			require.NoError(t, err)
-			assert.Empty(t, resumed.URL)
+			require.Empty(t, resumed.URL)
+			page, err := mcp.ListServers(user.Id, "mine", 1, "")
+			require.NoError(t, err)
+			require.Len(t, page.Items, 1)
+			assert.Equal(t, "connected", page.Items[0].Status)
+			assert.Equal(t, "authorized", page.Items[0].AuthorizationStatus)
+			assert.Zero(t, up.Refreshes.Load(), "resuming and listing must not refresh")
 			assert.Zero(t, up.ClientReads.Load())
 			assert.EqualValues(t, 1, up.Registration.Load())
 			var checkErr error
@@ -1346,10 +1361,8 @@ func TestMCPResumeSkipsClientManagement(t *testing.T) {
 				require.Error(t, checkErr)
 				assert.Zero(t, up.Calls.Load())
 			}
-			if tc.expires == 1 {
-				assert.EqualValues(t, 1, up.Refreshes.Load())
-			} else {
-				assert.Zero(t, up.Refreshes.Load())
+			assert.Equal(t, tc.wantRefreshes, up.Refreshes.Load())
+			if tc.wantRefreshes == 0 {
 				assert.Equal(t, before.GrantCipher, after.GrantCipher)
 			}
 			if tc.refreshFailure == 400 {

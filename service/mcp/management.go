@@ -135,7 +135,7 @@ func serverView(server *model.MCPServer, row *model.MCPUserConnection, base stri
 		if row.GrantCipher != "" {
 			view.AuthorizationStatus = "authorized"
 			var grant OAuthGrant
-			if open(row.GrantCipher, "grant:"+row.ID, &grant) != nil || grant.AccessToken == "" || grant.ExpiresAt > 0 && grant.ExpiresAt <= time.Now().Unix() && grant.RefreshToken == "" {
+			if open(row.GrantCipher, "grant:"+row.ID, &grant) != nil || grant.state(time.Now()) == grantReauthorizationRequired {
 				view.AuthorizationStatus = "reauthorize"
 			}
 		}
