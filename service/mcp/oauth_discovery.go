@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"golang.org/x/sync/singleflight"
+	"gorm.io/gorm"
 )
 
 type OAuthClient struct {
@@ -128,7 +129,8 @@ func authorizationChallenge(status int, headers http.Header) *oauthChallenge {
 	// An HTTP denial alone is not evidence that a saved OAuth grant was rejected.
 	stepUp := params["error"] == "insufficient_scope"
 	invalidToken := status == http.StatusUnauthorized && params["error"] == "invalid_token"
-	if !stepUp && !invalidToken && (status != http.StatusUnauthorized || params["error"] != "" || params["resource_metadata"] == "" && params["scope"] == "") {
+	initial := status == http.StatusUnauthorized && params["error"] == "" && (params["resource_metadata"] != "" || params["scope"] != "")
+	if !stepUp && !invalidToken && !initial {
 		return nil
 	}
 	if len(params["resource_metadata"]) > 4096 || len(params["scope"]) > 8192 || strings.ContainsAny(params["scope"], "\r\n\t") {
@@ -149,10 +151,11 @@ func scopeUnion(previous, required string) string {
 	return strings.Join(scopes, " ")
 }
 
-func requireReauthorization(row *model.MCPUserConnection, challenge *oauthChallenge) error {
+// A nil result leaves the original access denial and the saved grant intact.
+func recordAuthorizationChallenge(row *model.MCPUserConnection, challenge *oauthChallenge) error {
 	upgrade := challenge.stepUp && row.GrantCipher != ""
 	if row.GrantCipher != "" && !upgrade && !challenge.invalidToken {
-		return fail(http.StatusForbidden, "MCP upstream access denied.")
+		return nil
 	}
 	if upgrade {
 		var grant OAuthGrant
@@ -164,10 +167,29 @@ func requireReauthorization(row *model.MCPUserConnection, challenge *oauthChalle
 		// A repeated challenge cannot be satisfied by requesting the same
 		// permissions again. Leave other authorized tools usable.
 		if len(union) > 8192 || union == previous {
-			return fail(http.StatusForbidden, "MCP upstream access denied.")
+			return nil
 		}
 		challenge.PreviousScopes = previous
 		challenge.Issuer, challenge.Resource = grant.Meta.Issuer, grant.Meta.Resource
+		// Only read the pending challenge on step-up. A retried tool call must
+		// not replace the encrypted challenge bound to an open browser flow.
+		current, err := model.GetMCPConnection(row.UserID, row.ServerID)
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return DatabaseUnavailable()
+		}
+		if err != nil || current.ID != row.ID || current.Revision != row.Revision || current.GrantCipher != row.GrantCipher {
+			return model.ErrMCPConflict
+		}
+		if current.ChallengeCipher != "" {
+			var pending oauthChallenge
+			if err := open(current.ChallengeCipher, "challenge:"+row.ID, &pending); err != nil {
+				return err
+			}
+			if pending.Metadata == challenge.Metadata && pending.Issuer == challenge.Issuer && pending.Resource == challenge.Resource && scopeUnion(previous, pending.Scope) == union {
+				return fail(http.StatusForbidden, "Authorize this MCP server again.")
+			}
+		}
+		row = current
 	}
 	encrypted, err := seal(challenge, "challenge:"+row.ID)
 	if err != nil {

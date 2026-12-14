@@ -167,7 +167,7 @@ func startConnection(ctx context.Context, serverID string, identity model.AuthSe
 	// Reject attempts superseded by another connection change.
 	current, loadErr := model.GetMCPConnection(identity.UserID, server.ID)
 	if loadErr != nil && !errors.Is(loadErr, gorm.ErrRecordNotFound) {
-		return nil, loadErr
+		return nil, DatabaseUnavailable()
 	}
 	if loadErr != nil || current.ID != membership.ID || server.Revision == previousServerRevision && current.Revision != membership.Revision {
 		return nil, model.ErrMCPConflict

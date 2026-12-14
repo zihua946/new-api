@@ -167,8 +167,14 @@ func (request *IntegrationRequest) validateConsent() error {
 		if err != nil || admin.Role != common.RoleRootUser || admin.Status != common.UserStatusEnabled {
 			return denied
 		}
-	} else if !model.MCPLegacyAdminCredentialActive(request.AdminID, request.LegacyAdminRef) {
-		return denied
+	} else {
+		active, err := model.MCPLegacyAdminCredentialActive(request.AdminID, request.LegacyAdminRef)
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return DatabaseUnavailable()
+		}
+		if !active {
+			return denied
+		}
 	}
 	identity := request.Identity
 	key, err := model.GetTokenByIds(identity.TokenID, identity.UserID)

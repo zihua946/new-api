@@ -237,7 +237,9 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc, streams *s
 				response.Body.Close()
 				challenge := authorizationChallenge(response.StatusCode, response.Header)
 				if challenge != nil && (server.AuthMode == "auto" || server.AuthMode == "oauth") {
-					return requireReauthorization(row, challenge)
+					if err := recordAuthorizationChallenge(row, challenge); err != nil {
+						return err
+					}
 				}
 				return fail(403, "MCP upstream access denied.")
 			}

@@ -78,8 +78,10 @@ func CheckConnection(ctx context.Context, serverID string, identity model.AuthSe
 			updates["check_error"] = "MCP connection check failed."
 			var failure *Failure
 			if errors.As(err, &failure) && failure.challenge != nil && (server.AuthMode == "auto" || server.AuthMode == "oauth") {
-				err = requireReauthorization(row, failure.challenge)
-				return
+				if challengeErr := recordAuthorizationChallenge(row, failure.challenge); challengeErr != nil {
+					err = challengeErr
+					return
+				}
 			}
 		}
 		if saveErr := model.UpdateMCPConnection(row, updates); saveErr != nil {

@@ -21,17 +21,17 @@ var ErrMCPConflict = errors.New("MCP configuration changed. Reload and try again
 // MCP consent spans multiple requests. Recheck the original legacy credential
 // against both the deployment pin and the current root account without storing
 // a usable admin token in the flow.
-func MCPLegacyAdminCredentialActive(adminID int, legacyRef string) bool {
+func MCPLegacyAdminCredentialActive(adminID int, legacyRef string) (bool, error) {
 	configured := strings.ToLower(strings.TrimSpace(os.Getenv(modelCredentialLegacyTokenEnv)))
 	if adminID <= 0 || legacyRef == "" || subtle.ConstantTimeCompare([]byte(configured), []byte(legacyRef)) != 1 {
-		return false
+		return false, nil
 	}
 	var admin User
 	if err := DB.Select("id", "role", "status", "access_token").First(&admin, adminID).Error; err != nil {
-		return false
+		return false, err
 	}
 	return admin.Role == common.RoleRootUser && admin.Status == common.UserStatusEnabled &&
-		subtle.ConstantTimeCompare([]byte(AccessTokenFingerprint(admin.GetAccessToken())), []byte(legacyRef)) == 1
+		subtle.ConstantTimeCompare([]byte(AccessTokenFingerprint(admin.GetAccessToken())), []byte(legacyRef)) == 1, nil
 }
 
 // MCP secrets are encrypted by the service and never serialized to management APIs.
@@ -309,7 +309,14 @@ func RecordMCPAuthorizationChallenge(row *MCPUserConnection, challengeCipher str
 	if upgrade {
 		// A new permission is needed for one operation. Keep existing sessions
 		// and the current grant available until the user approves the change.
-		return updateMCPConnection(query, row, map[string]any{"challenge_cipher": challengeCipher})
+		if row.ChallengeCipher == "" {
+			query = query.Where("challenge_cipher = ? OR challenge_cipher IS NULL", "")
+		} else {
+			query = query.Where("challenge_cipher = ?", row.ChallengeCipher)
+		}
+		return updateMCPConnection(query, row, map[string]any{
+			"challenge_cipher": challengeCipher, "checked_at": now, "check_error": "MCP connection check failed.",
+		})
 	}
 	return updateMCPConnection(query, row, map[string]any{
 		"enabled": false, "auth_status": "oauth", "challenge_cipher": challengeCipher,
@@ -324,7 +331,9 @@ func UpdateMCPScopeUpgrade(row *MCPUserConnection, updates map[string]any) error
 	if row.ChallengeCipher == "" || row.GrantCipher == "" {
 		return ErrMCPConflict
 	}
-	return updateMCPConnection(DB.Where("challenge_cipher = ? AND grant_cipher <> ?", row.ChallengeCipher, ""), row, updates)
+	snapshot := *row
+	snapshot.RefreshClaim = "" // The flow owns the challenge, not a concurrent token refresh.
+	return updateMCPConnection(DB.Where("challenge_cipher = ? AND grant_cipher <> ?", row.ChallengeCipher, ""), &snapshot, updates)
 }
 
 // Guard connection and server revisions in the same write, without holding a

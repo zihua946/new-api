@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -3424,6 +3425,7 @@ func TestMCPBusinessDenialPreservesGrantDuringCheck(t *testing.T) {
 		after, err := model.GetMCPConnection(user.Id, s.ID)
 		require.NoError(t, err)
 		assert.True(t, after.Enabled)
+		assert.NotEmpty(t, after.CheckError)
 		assert.Empty(t, after.ChallengeCipher)
 		assert.Equal(t, before.GrantCipher, after.GrantCipher)
 	}
@@ -3779,6 +3781,12 @@ func TestMCPScopeUpgradeRetainsExistingAccessUntilCompletion(t *testing.T) {
 
 	first := start(t, server, identity, up)
 	next := start(t, server, identity, up)
+	// A repeat of the same challenge must not supersede the active browser flow.
+	up.RejectAccess.Store(true)
+	res = invoke(engine, server.ID, key, "tools/call", session)
+	require.Equal(t, 403, res.Code)
+	assert.Contains(t, res.Body.String(), "MCP_AUTHORIZATION_REQUIRED")
+	up.RejectAccess.Store(false)
 	_, err = mcp.CompleteConnection(t.Context(), server.ID, first.State, first.Cookie, "code", up.URL, "")
 	require.ErrorIs(t, err, model.ErrMCPConflict)
 	assert.EqualValues(t, 1, up.Exchanges.Load())
@@ -3795,22 +3803,26 @@ func TestMCPManagementReadOutage(t *testing.T) {
 	server := addServer(t, "https://example.org/mcp", "none")
 	path := partnerBase + "/connections/" + server.ID
 	p.request("GET", path, p.key, "", 200)
-	var blocked string
+	var blocked reflect.Type
 	require.NoError(t, model.DB.Callback().Query().Before("gorm:query").Register("management_read_failure", func(db *gorm.DB) {
-		if db.Statement.Table == blocked {
+		if db.Statement.Schema != nil && db.Statement.Schema.ModelType == blocked {
 			db.AddError(errors.New("temporary database read failure"))
 		}
 	}))
-	for _, table := range []string{"tokens", "user_oauth_bindings", "custom_oauth_providers", "mcp_servers", "mcp_user_connections"} {
+	for _, table := range []reflect.Type{
+		reflect.TypeFor[model.Token](), reflect.TypeFor[model.UserOAuthBinding](),
+		reflect.TypeFor[model.CustomOAuthProvider](), reflect.TypeFor[model.MCPServer](),
+		reflect.TypeFor[model.MCPUserConnection](),
+	} {
 		blocked = table
 		resp := p.request("GET", path, p.key, "", 503)
-		assert.Contains(t, resp.Body.String(), "MCP_DATABASE_UNAVAILABLE")
+		assert.Contains(t, resp.Body.String(), "MCP_DATABASE_UNAVAILABLE", table.Name())
 		assert.NotContains(t, resp.Body.String(), "temporary database read failure")
 		assert.Equal(t, "2", resp.Header().Get("Retry-After"))
 	}
-	blocked = "custom_oauth_providers"
+	blocked = reflect.TypeFor[model.CustomOAuthProvider]()
 	p.request("POST", path+"/authorize", p.admin, partnerAuthorization, 503)
-	blocked = ""
+	blocked = nil
 	p.request("GET", path, p.key, "", 200)
 	p.request("GET", partnerBase+"/connections/missing1", p.key, "", 404)
 	require.NoError(t, model.DB.Where("user_id = ?", p.user.Id).Delete(&model.UserOAuthBinding{}).Error)
