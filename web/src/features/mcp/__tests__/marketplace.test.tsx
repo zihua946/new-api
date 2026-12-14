@@ -192,6 +192,53 @@ test.each([
   }
 )
 
+test('the market connection dot follows the switch even when a paused grant and the last check disagree', async () => {
+  const user = userEvent.setup()
+  let paused = false
+  vi.spyOn(api, 'get').mockImplementation(async () => {
+    const server = {
+      ...market,
+      has_connection: true,
+      authorization_status: 'authorized',
+      status: paused ? 'paused' : 'connected',
+      check_status: 'ok',
+    }
+    return {
+      data: {
+        success: true,
+        data: { items: [server], total: 1, mine_total: 1 },
+      },
+    }
+  })
+  vi.spyOn(api, 'request').mockImplementation(async (config) => {
+    if (config.url === '/api/mcp/connections/market') {
+      paused = config.method === 'PUT'
+    }
+    return { data: { success: true, data: null } }
+  })
+  await renderMarketplace('mine')
+  const row = await screen.findByRole('article', { name: market.name })
+  const toggle = within(row).getByRole('switch')
+  expect(toggle).toBeChecked()
+  expect(within(row).getByRole('img', { name: 'Connected' })).toHaveClass(
+    'bg-success'
+  )
+  expect(row).not.toHaveTextContent('Authorized')
+
+  await user.click(toggle)
+  await waitFor(() => expect(toggle).not.toBeChecked())
+  expect(within(row).getByRole('img', { name: 'Not connected' })).toHaveClass(
+    'bg-muted-foreground'
+  )
+  expect(row).not.toHaveTextContent(/Authorized|Not connected/)
+  await waitFor(() => expect(toggle).toBeEnabled())
+  await user.click(toggle)
+  await waitFor(() => expect(toggle).toBeChecked())
+  expect(within(row).getByRole('img', { name: 'Connected' })).toHaveClass(
+    'bg-success'
+  )
+})
+
 test('adding a market server keeps it in My MCP servers when authorization discovery fails', async () => {
   const user = userEvent.setup()
   let added = false
@@ -225,9 +272,9 @@ test('adding a market server keeps it in My MCP servers when authorization disco
     })
   )
   await waitFor(() => expect(router.state.location.search.tab).toBe('mine'))
-  expect(
-    await screen.findByRole('article', { name: 'Market tools' })
-  ).toHaveTextContent('Not authorized')
+  const row = await screen.findByRole('article', { name: 'Market tools' })
+  expect(within(row).getByRole('switch')).not.toBeChecked()
+  expect(row).not.toHaveTextContent('Not authorized')
   expect(screen.getByRole('tab', { name: 'My MCP servers 1' })).toHaveAttribute(
     'aria-selected',
     'true'

@@ -40,18 +40,7 @@ interface ServerCardProps {
 export function ServerCard(props: ServerCardProps) {
   const { t } = useTranslation()
   const personal = props.server.source === 'personal'
-  let status = t('Not authorized')
-  if (props.server.authorization_status === 'not_required') {
-    status = t('No authorization required')
-  }
-  if (props.server.authorization_status === 'authorized') {
-    status = t('Authorized')
-  }
-  if (props.server.authorization_status === 'reauthorize') {
-    status = t('Authorization required again')
-  }
-  if (props.server.check_status === 'error') status = t('Connection failed')
-  if (!props.server.enabled) status = t('Service unavailable')
+  const connected = props.server.status === 'connected'
   const hoverAction =
     'opacity-100 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100'
   return (
@@ -64,13 +53,10 @@ export function ServerCard(props: ServerCardProps) {
         {!props.market && (
           <span
             role='img'
-            aria-label={status}
+            aria-label={connected ? t('Connected') : t('Not connected')}
             className={cn(
-              'border-background absolute -top-1 -right-1 size-3 rounded-full border-2 bg-muted-foreground',
-              props.server.check_status === 'ok' &&
-                props.server.enabled &&
-                'bg-success',
-              props.server.check_status === 'error' && 'bg-destructive'
+              'border-background absolute -top-1 -right-1 size-3 rounded-full border-2',
+              connected ? 'bg-success' : 'bg-muted-foreground'
             )}
           />
         )}
@@ -86,11 +72,6 @@ export function ServerCard(props: ServerCardProps) {
         {props.server.description && (
           <p className='text-muted-foreground mt-1 line-clamp-2 text-sm break-words'>
             {props.server.description}
-          </p>
-        )}
-        {!props.market && (
-          <p className='text-muted-foreground mt-1 text-xs' aria-live='polite'>
-            {status}
           </p>
         )}
       </div>

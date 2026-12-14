@@ -424,9 +424,10 @@ test('personal cards expose reset and edit while market cards offer membership a
     onReset,
   }
   const { rerender } = render(<ServerCard {...props} />)
-  expect(screen.getByRole('article', { name: 'Tools' })).toHaveTextContent(
-    'Not authorized'
+  expect(screen.getByRole('img', { name: 'Not connected' })).toHaveClass(
+    'bg-muted-foreground'
   )
+  expect(screen.queryByText('Not authorized')).not.toBeInTheDocument()
   const edit = screen.getByRole('button', { name: 'Edit Tools' })
   edit.focus()
   await user.keyboard('{Enter}')
@@ -448,6 +449,7 @@ test('personal cards expose reset and edit while market cards offer membership a
     screen.queryByRole('button', { name: 'Reset' })
   ).not.toBeInTheDocument()
   rerender(<ServerCard {...props} market />)
+  expect(screen.queryByRole('img')).not.toBeInTheDocument()
   expect(
     screen.getByRole('button', { name: 'Added to My MCP servers' })
   ).toBeDisabled()

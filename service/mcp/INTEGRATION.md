@@ -35,6 +35,8 @@ NEW_API_MCP_RETURN_URL=https://engine.example.com/mcp
 
 下表两列请求分别以 `/v1/mcp` 和 `/api/integrations/mcp` 为前缀。`:id` 为列表或创建结果中的服务 ID，由 8 位小写字母或数字组成。除发起授权外，表中发往 new-api 的请求都用绑定的用户密钥。
 
+new-api 面板与集成接口的 MCP 管理写请求共用每用户每分钟 60 次的额度。发起授权按目标用户计数，连接、暂停和自动检查各计一次。超限时返回 HTTP 429，可参考 `Retry-After` 响应头等待后重试。列表和详情查询、OAuth 回调与工具调用不消耗这份额度，仍受各自的限流规则约束。
+
 | 浏览器 → known-engine | known-engine → new-api | 行为及浏览器收到的结果 |
 | --- | --- | --- |
 | `GET /marketplace` | `GET /marketplace` | 已启用的市场服务，返回 `items`、`total`、`mine_total` |
@@ -118,4 +120,6 @@ async with open_mcp_session(task.user_id, server_id) as session:
 
 工具网关检查 API Key 所属用户、服务和连接是否启用、服务版本是否匹配，并按需刷新上游 OAuth 令牌。该路径允许同一用户的其他有效 API Key，不要求命中 `model_token_id`。new-api 使用服务配置的请求头和上游授权访问 MCP 服务，不向上游转发调用方的模型密钥。
 
-退出 known-engine 会使该登录会话失效，已授权的后台任务仍可使用有效密钥。停用某个密钥只会阻止该密钥继续调用。要停止该用户通过所有密钥访问此服务，请断开连接。
+new-api 面板的开关只控制当前用户的网关连接。关闭后连接进入 `paused` 状态，保留已保存的授权。此时该用户使用任何密钥经网关调用该服务都会被拒绝，不会停止上游 MCP Server 或影响其他用户。known-engine 的断开操作还会清除该用户在 new-api 保存的连接授权。
+
+退出 known-engine 会使该登录会话失效，已授权的后台任务仍可使用有效密钥。停用某个密钥只会阻止该密钥继续调用。
