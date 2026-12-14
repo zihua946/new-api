@@ -42,6 +42,10 @@ import (
 	"gorm.io/gorm/logger"
 )
 
+// The in-memory limiter outlives each temporary database. Give each fixture
+// its own user IDs, including room for additional auto-generated accounts.
+var mcpTestUserIDs atomic.Int32
+
 func fixture(t *testing.T) (*model.User, *model.AuthFlowAuthorization) {
 	t.Helper()
 	require.NoError(t, i18n.Init())
@@ -84,7 +88,7 @@ func fixture(t *testing.T) (*model.User, *model.AuthFlowAuthorization) {
 		require.NoError(t, db.Migrator().DropTable(table))
 	}
 	require.NoError(t, db.AutoMigrate(tables...))
-	user := &model.User{Username: "alice", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1}
+	user := &model.User{Id: int(mcpTestUserIDs.Add(10)), Username: "alice", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", AuthVersion: 1}
 	require.NoError(t, db.Create(user).Error)
 	session := &model.UserSession{SID: uuid.NewString(), UserID: user.Id, UserAuthVersion: 1, Version: 1,
 		Status: model.UserSessionStatusActive, ExpiresAt: time.Now().Add(time.Hour).Unix(), LoginMethod: "password", RefreshHash: strings.Repeat("a", 64)}
@@ -2738,41 +2742,51 @@ func TestMCPPartnerLegacyModelCredential(t *testing.T) {
 }
 
 func TestMCPManagementSharedUserLimit(t *testing.T) {
-	p := partner(t)
-	server := addServer(t, "https://shared.example/mcp", "none")
-	store := miniredis.RunT(t)
-	client := redis.NewClient(&redis.Options{Addr: store.Addr()})
-	previousClient, previousEnabled := common.RDB, common.RedisEnabled
-	common.RDB, common.RedisEnabled = client, true
-	t.Cleanup(func() {
-		common.RDB, common.RedisEnabled = previousClient, previousEnabled
-		_ = client.Close()
-	})
-	// Mount the routes with the isolated clock so expiry needs no sleep.
-	p.engine = gin.New()
-	router.SetMCPRouter(p.engine)
-	other, err := service.CreateLoginSession(p.rootID, "password", "127.0.0.1", "test")
-	require.NoError(t, err)
-	subscribe := "/subscriptions/" + server.ID
-	path := "/api/mcp/connections/" + server.ID
-	for range 57 {
-		p.request("POST", partnerBase+subscribe, p.key, "{}", 200)
-	}
-	p.request("GET", "/api/mcp/connections", p.session, "", 200)
-	p.request("GET", partnerBase+"/marketplace", p.key, "", 200)
-	ticket := p.ticket(server.ID)
-	p.consent(ticket, "preview", 200)
-	p.request("PUT", path, p.session, `{"enabled":false}`, 200)
-	limited := p.request("POST", path, p.session, "{}", 429)
-	assert.Equal(t, "60", limited.Header().Get("Retry-After"))
-	assert.Contains(t, limited.Body.String(), "Too many requests")
-	p.request("POST", path+"/check", p.session, "{}", 429)
-	p.request("POST", partnerBase+subscribe, p.key, "{}", 429)
-	p.request("GET", "/api/mcp/connections", p.session, "", 200)
-	p.request("POST", "/api/mcp"+subscribe, other.AccessToken, "{}", 200)
+	for _, backend := range []string{"memory", "redis"} {
+		t.Run(backend, func(t *testing.T) {
+			p := partner(t)
+			server := addServer(t, "https://shared.example/mcp", "none")
+			var store *miniredis.Miniredis
+			if backend == "redis" {
+				store = miniredis.RunT(t)
+				client := redis.NewClient(&redis.Options{Addr: store.Addr()})
+				previousClient, previousEnabled := common.RDB, common.RedisEnabled
+				common.RDB, common.RedisEnabled = client, true
+				t.Cleanup(func() {
+					common.RDB, common.RedisEnabled = previousClient, previousEnabled
+					_ = client.Close()
+				})
+				// Mount the routes with the isolated clock so expiry needs no sleep.
+				p.engine = gin.New()
+				router.SetMCPRouter(p.engine)
+			}
+			other, err := service.CreateLoginSession(p.rootID, "password", "127.0.0.1", "test")
+			require.NoError(t, err)
+			subscribe := "/subscriptions/" + server.ID
+			path := "/api/mcp/connections/" + server.ID
+			// The remaining three slots cover authorization, preview and pause.
+			for range 57 {
+				p.request("POST", partnerBase+subscribe, p.key, "{}", 200)
+			}
+			p.request("GET", "/api/mcp/connections", p.session, "", 200)
+			p.request("GET", partnerBase+"/marketplace", p.key, "", 200)
+			ticket := p.ticket(server.ID)
+			p.consent(ticket, "preview", 200)
+			p.request("PUT", path, p.session, `{"enabled":false}`, 200)
+			limited := p.request("POST", path, p.session, "{}", 429)
+			assert.Equal(t, "60", limited.Header().Get("Retry-After"))
+			assert.Contains(t, limited.Body.String(), "Too many requests")
+			p.request("POST", path+"/check", p.session, "{}", 429)
+			p.request("POST", partnerBase+subscribe, p.key, "{}", 429)
+			p.request("GET", "/api/mcp/connections", p.session, "", 200)
+			p.request("POST", "/api/mcp"+subscribe, other.AccessToken, "{}", 200)
 
-	store.FastForward(time.Minute)
-	p.request("POST", path, p.session, "{}", 200)
+			if store != nil {
+				store.FastForward(time.Minute)
+				p.request("POST", path, p.session, "{}", 200)
+			}
+		})
+	}
 }
 
 func TestMCPPartnerRoundTrip(t *testing.T) {
