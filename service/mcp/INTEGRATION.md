@@ -52,16 +52,15 @@ NEW_API_MCP_RETURN_URL=https://engine.example.com/mcp
 
 ## 后端协议和工具调用
 
-首次查询市场、管理个人服务或查验连接时，known-engine 使用服务凭据调用 `POST /api/integrations/model-credentials`，按已验证的 Casdoor 身份取得与模型调用相同的 `sk-` 密钥。启用 MCP 的 new-api 同时返回 `mcp_binding`，用于核对提供方、issuer 和 subject。后续管理请求直接使用用户密钥，并在 `X-MCP-Binding` 请求头中带回该值。new-api 每次都验证当前密钥和绑定，身份变更时拒绝旧请求。该请求头不能代替密钥。
+首次查询市场、管理个人服务或查验连接时，known-engine 使用服务凭据调用 `POST /api/integrations/model-credentials`，按已验证的 Casdoor 身份取得与模型调用相同的 `sk-` 密钥。接口返回 `user_id`、`token_id` 和 `key`。后续管理请求直接使用用户密钥。
 
-known-engine 每个进程最多缓存 1024 个加密的用户密钥，按本地用户、网关、服务凭据指纹和 Casdoor 身份隔离。默认复用 24 小时，设置 `NEW_API_MCP_KEY_CACHE_TTL_SECONDS=0` 可关闭。缓存期限不改变密钥本身的有效期。旧版 new-api 缺少 `mcp_binding` 时仍逐次取钥。升级时请先更新所有 new-api 实例并确保反向代理保留该请求头，再更新 known-engine。
+known-engine 每个进程最多缓存 1024 个加密的用户密钥，按本地用户、网关、服务凭据指纹和 Casdoor 身份隔离。默认复用 24 小时，设置 `NEW_API_MCP_KEY_CACHE_TTL_SECONDS=0` 可关闭。缓存期限不改变密钥本身的有效期。若仅在 new-api 中更换 Casdoor 绑定并保留原密钥，缓存命中时无法识别这次换绑。
 
 管理接口返回 401 或 403 时清除对应缓存。仅当使用缓存密钥的 GET 收到 401 且重新取到不同的密钥时，重试一次查询。写操作和工具调用不会自动重放。用户删除或停用密钥后，取钥接口会拒绝原绑定，不会自动补发。登录开户、模型任务取钥和发起授权沿用原有校验。
 
 ```http
 GET /api/integrations/mcp/marketplace
 Authorization: Bearer sk-<用户的绑定密钥>
-X-MCP-Binding: <mcp_binding>
 ```
 
 new-api 校验密钥状态、有效期、IP 限制、用户状态和 OAuth 绑定中的 `model_token_id`。持有相同绑定密钥的后端具有相同的个人管理权限，包括断开连接。请限制密钥的使用范围和出口 IP。同名普通密钥不具备这些管理权限。

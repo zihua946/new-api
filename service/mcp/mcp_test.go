@@ -2913,34 +2913,17 @@ func TestMCPPartnerCachedKey(t *testing.T) {
 	router.SetApiRouter(p.engine)
 	const identity = `{"provider_id":1,"issuer":"https://login.example/","subject":"external-alice"}`
 	res := p.request("POST", "/api/integrations/model-credentials", p.admin, identity, 200)
-	var credential struct {
-		Data struct {
-			Key     string `json:"key"`
-			Binding string `json:"mcp_binding"`
-		}
-	}
+	var credential struct{ Data map[string]any }
 	require.NoError(t, common.Unmarshal(res.Body.Bytes(), &credential))
-	require.NotEmpty(t, credential.Data.Binding)
-	request := func(binding string) int {
-		req := httptest.NewRequest(http.MethodGet, partnerBase+"/marketplace", nil)
-		req.Header.Set("Authorization", "Bearer "+credential.Data.Key)
-		req.Header.Set("X-MCP-Binding", binding)
-		rec := httptest.NewRecorder()
-		p.engine.ServeHTTP(rec, req)
-		return rec.Code
-	}
-	assert.Equal(t, 200, request(credential.Data.Binding))
-	assert.Equal(t, 403, request("invalid"))
-	require.NoError(t, model.UpdateUserOAuthBinding(p.user.Id, 1, "another-subject"))
-	assert.Equal(t, 403, request(credential.Data.Binding))
-	require.NoError(t, model.UpdateUserOAuthBinding(p.user.Id, 1, "external-alice"))
-	provider := model.DB.Model(&model.CustomOAuthProvider{}).Where("id = ?", 1)
-	require.NoError(t, provider.Update("well_known", "https://other.example/.well-known/openid-configuration").Error)
-	assert.Equal(t, 403, request(credential.Data.Binding))
-	require.NoError(t, provider.Update("well_known", "https://login.example/.well-known/openid-configuration").Error)
-	assert.Equal(t, 200, request(credential.Data.Binding))
+	require.Equal(t, 3, len(credential.Data))
+	assert.EqualValues(t, p.user.Id, credential.Data["user_id"])
+	assert.NotEmpty(t, credential.Data["token_id"])
+	key, ok := credential.Data["key"].(string)
+	require.True(t, ok && key == p.key)
+	p.request("GET", partnerBase+"/marketplace", key, "", 200)
+	p.request("GET", partnerBase+"/connections", key, "", 200)
 	require.NoError(t, model.DB.Where("user_id = ?", p.user.Id).Delete(&model.Token{}).Error)
-	assert.Equal(t, 401, request(credential.Data.Binding))
+	p.request("GET", partnerBase+"/marketplace", key, "", 401)
 	p.request("POST", "/api/integrations/model-credentials", p.admin, identity, 409)
 }
 
