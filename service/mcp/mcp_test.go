@@ -2566,6 +2566,8 @@ func TestMCPCheckClearsRejectedGrantAndRequiresAuthorization(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1)
 	assert.Equal(t, "unauthorized", page.Items[0].AuthorizationStatus)
+	assert.Equal(t, "authorization", page.Items[0].CheckError)
+	assert.NotNil(t, page.Items[0].CheckDurationMS)
 	flow = start(t, server, proof, up)
 	assert.NotEmpty(t, flow.URL)
 }
@@ -4017,6 +4019,8 @@ func TestMCPDashboardConnectUsesOneNegotiation(t *testing.T) {
 		{"legacy", "2025-06-18", []string{"server/discover", "initialize", "notifications/initialized", "tools/list", "DELETE"}, 200, ""},
 		{"unsupported", "2024-11-05", []string{"server/discover", "initialize", "DELETE"}, 422, "unsupported_version"},
 		{"overloaded", "", []string{"server/discover", "tools/list"}, 429, "rate_limited"},
+		{"timeout", "", []string{"server/discover", "tools/list"}, 504, "timeout"},
+		{"unavailable", "", []string{"server/discover", "tools/list"}, 503, "upstream"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := partner(t)
@@ -4050,9 +4054,9 @@ func TestMCPDashboardConnectUsesOneNegotiation(t *testing.T) {
 				case "notifications/initialized":
 					w.WriteHeader(202)
 				case "tools/list":
-					if tc.status == 429 {
+					if tc.status != 200 {
 						w.Header().Set("Retry-After", "18")
-						w.WriteHeader(429)
+						w.WriteHeader(tc.status)
 						fmt.Fprint(w, "private upstream details")
 						return
 					}
@@ -4084,13 +4088,19 @@ func TestMCPDashboardConnectUsesOneNegotiation(t *testing.T) {
 				assert.Contains(t, response.Body.String(), `"checked":true`)
 				assert.Equal(t, "ok", view.CheckStatus)
 				assert.Equal(t, "connected", view.Status)
+				p.request("POST", "/api/mcp/connections/"+server.ID, p.session, "{}", 200)
+				mu.Lock()
+				assert.Equal(t, tc.want, calls, "an unchanged connection needs no new negotiation")
+				mu.Unlock()
 			} else {
 				assert.Equal(t, "error", view.CheckStatus)
 				if tc.status == 422 {
 					assert.Equal(t, "disconnected", view.Status)
 				} else {
 					assert.Equal(t, "connected", view.Status)
-					assert.Equal(t, "18", response.Header().Get("Retry-After"))
+					if tc.status == 429 || tc.status == 503 {
+						assert.Equal(t, "18", response.Header().Get("Retry-After"))
+					}
 				}
 			}
 		})
@@ -4106,6 +4116,7 @@ func TestMCPRefreshWaitsForClaimAndRevalidates(t *testing.T) {
 			server := addServer(t, up.Resource, "oauth")
 			complete(t, server, start(t, server, proof, up), up)
 			engine, key := gateway(t, user.Id)
+			_, waiterKey := gateway(t, user.Id)
 			// Let an independent revision own the refresh, as another instance would.
 			up.Expires.Store(3600)
 			up.refreshStarted, up.refreshContinue = make(chan struct{}), make(chan struct{})
@@ -4132,14 +4143,14 @@ func TestMCPRefreshWaitsForClaimAndRevalidates(t *testing.T) {
 				}
 			}))
 			second := make(chan *httptest.ResponseRecorder, 1)
-			go func() { second <- invoke(engine, server.ID, key, "tools/call", "") }()
+			go func() { second <- invoke(engine, server.ID, waiterKey, "tools/call", "") }()
 			select {
 			case <-contended:
 			case early := <-second:
 				t.Fatalf("waiter ended with %d", early.Code)
 			}
 			if revoke {
-				require.NoError(t, model.DB.Model(&model.Token{}).Where("user_id = ?", user.Id).Update("status", common.TokenStatusDisabled).Error)
+				require.NoError(t, model.DB.Model(&model.Token{}).Where(map[string]any{"key": strings.TrimPrefix(waiterKey, "sk-")}).Update("status", common.TokenStatusDisabled).Error)
 			}
 			resume()
 			assert.Equal(t, 403, (<-first).Code)

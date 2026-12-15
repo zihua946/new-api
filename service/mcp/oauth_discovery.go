@@ -157,7 +157,7 @@ func (grant *OAuthGrant) coversScopes(required string) bool {
 }
 
 // A nil result leaves the original access denial and the saved grant intact.
-func recordAuthorizationChallenge(row *model.MCPUserConnection, challenge *oauthChallenge) error {
+func recordAuthorizationChallenge(row *model.MCPUserConnection, challenge *oauthChallenge, checkDurationMS *int64) error {
 	upgrade := challenge.stepUp && row.GrantCipher != ""
 	if row.GrantCipher != "" && !upgrade && !challenge.invalidToken {
 		return nil
@@ -200,7 +200,7 @@ func recordAuthorizationChallenge(row *model.MCPUserConnection, challenge *oauth
 	if err != nil {
 		return err
 	}
-	if err = model.RecordMCPAuthorizationChallenge(row, encrypted, upgrade); err != nil {
+	if err = model.RecordMCPAuthorizationChallenge(row, encrypted, upgrade, checkDurationMS); err != nil {
 		return err
 	}
 	return fail(http.StatusForbidden, "Authorize this MCP server again.")

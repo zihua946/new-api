@@ -84,14 +84,14 @@ func CheckConnection(ctx context.Context, serverID string, identity model.AuthSe
 		return model.ErrMCPConflict
 	}
 	start := time.Now()
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(currentServer.Timeout)*time.Second)
+	probeCtx, cancel := context.WithTimeout(ctx, time.Duration(currentServer.Timeout)*time.Second)
 	defer cancel()
 	var probe protocolProbe
 	defer probe.close(ctx)
-	if _, err = probe.negotiate(ctx, currentServer, accessToken); err == nil {
-		err = probe.check(ctx)
+	if _, err = probe.negotiate(probeCtx, currentServer, accessToken); err == nil {
+		err = probe.check(probeCtx)
 	}
-	return recordCheck(identity, currentServer, row, start, err)
+	return recordCheck(ctx, identity, currentServer, row, start, err)
 }
 
 // A probe owns a single negotiation. Only legacy servers allocate a session.
@@ -229,13 +229,18 @@ func checkUpdates(start time.Time, err error) map[string]any {
 	return map[string]any{"checked_at": time.Now().Unix(), "check_duration_ms": time.Since(start).Milliseconds(), "check_error": reason}
 }
 
-func recordCheck(identity model.AuthSessionIdentity, server *model.MCPServer, row *model.MCPUserConnection, start time.Time, err error) error {
+func recordCheck(ctx context.Context, identity model.AuthSessionIdentity, server *model.MCPServer, row *model.MCPUserConnection, start time.Time, err error) error {
+	// A canceled browser request says nothing about upstream health.
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if identityErr := service.ValidateStepUpIdentity(identity); identityErr != nil {
 		return identityErr
 	}
 	var failure *Failure
 	if errors.As(err, &failure) && failure.challenge != nil && (server.AuthMode == "auto" || server.AuthMode == "oauth") {
-		if challengeErr := recordAuthorizationChallenge(row, failure.challenge); challengeErr != nil {
+		durationMS := time.Since(start).Milliseconds()
+		if challengeErr := recordAuthorizationChallenge(row, failure.challenge, &durationMS); challengeErr != nil {
 			return challengeErr
 		}
 	}
@@ -284,7 +289,7 @@ func probeCall(ctx context.Context, client *http.Client, target string, headers 
 	request.Header.Set("Accept", "application/json, text/event-stream")
 	response, err := client.Do(request)
 	if err != nil {
-		return nil, nil, upstreamRequestError(err, "MCP connection check failed.")
+		return nil, nil, upstreamRequestError(err, "MCP upstream request failed.")
 	}
 	defer response.Body.Close()
 	if failure := upstreamFailure(response); failure != nil {

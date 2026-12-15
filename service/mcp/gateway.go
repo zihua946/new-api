@@ -237,7 +237,7 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc, streams *s
 				response.Body.Close()
 				challenge := authorizationChallenge(response.StatusCode, response.Header)
 				if challenge != nil && (server.AuthMode == "auto" || server.AuthMode == "oauth") {
-					if err := recordAuthorizationChallenge(row, challenge); err != nil {
+					if err := recordAuthorizationChallenge(row, challenge, nil); err != nil {
 						return err
 					}
 				}

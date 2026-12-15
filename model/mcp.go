@@ -298,7 +298,7 @@ func UpdateMCPConnection(row *MCPUserConnection, updates map[string]any) error {
 
 // A refresh replaces the grant without changing the MCP session revision.
 // Only the rejected grant may be cleared, and never while it is being rotated.
-func RecordMCPAuthorizationChallenge(row *MCPUserConnection, challengeCipher string, upgrade bool) error {
+func RecordMCPAuthorizationChallenge(row *MCPUserConnection, challengeCipher string, upgrade bool, checkDurationMS *int64) error {
 	now := time.Now().Unix()
 	query := DB.Where("enabled = ?", true)
 	if row.GrantCipher != "" {
@@ -316,13 +316,13 @@ func RecordMCPAuthorizationChallenge(row *MCPUserConnection, challengeCipher str
 			query = query.Where("challenge_cipher = ?", row.ChallengeCipher)
 		}
 		return updateMCPConnection(query, row, map[string]any{
-			"challenge_cipher": challengeCipher, "checked_at": now, "check_duration_ms": nil, "check_error": "authorization",
+			"challenge_cipher": challengeCipher, "checked_at": now, "check_duration_ms": checkDurationMS, "check_error": "authorization",
 		})
 	}
 	return updateMCPConnection(query, row, map[string]any{
 		"enabled": false, "auth_status": "oauth", "challenge_cipher": challengeCipher,
 		"grant_cipher": "", "revision": uuid.NewString(), "refresh_claim": "", "refresh_until": 0,
-		"checked_at": now, "check_duration_ms": nil, "check_error": "authorization",
+		"checked_at": now, "check_duration_ms": checkDurationMS, "check_error": "authorization",
 	})
 }
 
