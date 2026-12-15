@@ -102,7 +102,7 @@ function MarketplaceCatalog() {
   const [importing, setImporting] = useState(false)
   const [confirming, setConfirming] = useState<{
     server: MCPServer
-    reset: boolean
+    action: 'remove' | 'deleteAuthorization'
   } | null>(null)
   const [details, setDetails] = useState<string | null>(null)
   const checkedCallback = useRef<string | null>(null)
@@ -221,16 +221,19 @@ function MarketplaceCatalog() {
           enterMine: true,
         })
       }
-      onToggle={(value) =>
+      onToggle={(enabled) => {
+        const connect = enabled && server.status !== 'paused'
         mutation.mutate({
-          method: value ? 'POST' : 'PUT',
+          method: connect ? 'POST' : 'PUT',
           path: `/api/mcp/connections/${server.id}`,
-          body: value ? '{}' : '{"enabled":false}',
-          checkID: value ? server.id : undefined,
+          body: connect ? undefined : JSON.stringify({ enabled }),
+          checkID: enabled ? server.id : undefined,
         })
+      }}
+      onRemove={() => setConfirming({ server, action: 'remove' })}
+      onDeleteAuthorization={() =>
+        setConfirming({ server, action: 'deleteAuthorization' })
       }
-      onRemove={() => setConfirming({ server, reset: false })}
-      onReset={() => setConfirming({ server, reset: true })}
       onEdit={() => setEditing(server.id)}
       onDetails={() => setDetails(server.id)}
     />
@@ -475,29 +478,34 @@ function MarketplaceCatalog() {
             if (!open && !pending) setConfirming(null)
           }}
           title={
-            confirming?.reset
-              ? t('Reset MCP connection')
+            confirming?.action === 'deleteAuthorization'
+              ? t('Delete MCP authorization')
               : t('Remove MCP server')
           }
           desc={
-            confirming?.reset
+            confirming?.action === 'deleteAuthorization'
               ? t(
-                  'Reset clears OAuth authorization and reconnects this server. Your server configuration and headers are kept.'
+                  'Delete your saved OAuth tokens for {{name}}? All apps using this connection will lose access. The server and its headers will be kept.',
+                  { name: confirming.server.name }
                 )
               : t(
                   'Remove this server from your list and delete your saved connection credentials?'
                 )
+          }
+          confirmText={
+            confirming?.action === 'deleteAuthorization'
+              ? t('Delete')
+              : undefined
           }
           destructive
           isLoading={pending}
           handleConfirm={() => {
             if (!confirming) return
             const server = confirming.server
-            if (confirming.reset) {
+            if (confirming.action === 'deleteAuthorization') {
               mutation.mutate({
-                method: 'POST',
-                path: `/api/mcp/connections/${server.id}/reset`,
-                checkID: server.id,
+                method: 'DELETE',
+                path: `/api/mcp/connections/${server.id}`,
               })
               return
             }

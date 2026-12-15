@@ -66,7 +66,8 @@ GET 和 `subscriptions/listen` 共用每实例的并发额度，每用户默认 
 | `POST /personal/import` | `POST /personal/import` | 批量导入 1 到 50 项，返回 `count` 和 `ids` |
 | `POST /connections/:id/authorize` | `POST /connections/:id/authorize` | 后端使用 Root 服务凭据，返回 `authorize_url` |
 | `POST /connections/:id/complete` | `GET /connections/:id` | known-engine 消费回跳 `state` 后重新查询，返回连接状态 |
-| `DELETE /connections/:id` | `DELETE /connections/:id` | 断开并清除授权，保留“我的服务”记录，返回 `{"success":true}` |
+| `PUT /connections/:id` | `PUT /connections/:id` | 请求体为 `{"enabled":false}` 或 `{"enabled":true}`，暂停或恢复已有连接，返回 `{"success":true}` |
+| `DELETE /connections/:id` | `DELETE /connections/:id` | 删除本地授权，保留“我的服务”记录，返回 `{"success":true}` |
 
 两个列表都支持 `?page=1&search=git`，每页 50 条。`total` 是当前查询匹配数，`mine_total` 是用户已加入的服务总数。
 
@@ -76,7 +77,7 @@ GET 和 `subscriptions/listen` 共用每实例的并发额度，每用户默认 
 {"success":true,"message":"","data":{"items":[],"total":0,"mine_total":0}}
 ```
 
-known-engine 检查 `success` 并取出 `data`，浏览器直接收到 `{"items":[],"total":0,"mine_total":0}`。列表项和详情仅保留 `id`、`name`、`source`、`description`、`status`、`authorization_status`、`check_status`、`has_connection`，`gateway_url` 留在后端。订阅和断开成功时 new-api 返回 `data: null`，表中的成功对象由 known-engine 生成。
+known-engine 检查 `success` 并取出 `data`，浏览器直接收到 `{"items":[],"total":0,"mine_total":0}`。列表项和详情仅保留 `id`、`name`、`source`、`description`、`status`、`authorization_status`、`check_status`、`has_connection`，`gateway_url` 留在后端。订阅、切换开关和删除授权成功时 new-api 返回 `data: null`，表中的成功对象由 known-engine 生成。
 
 订阅市场服务或创建个人服务不会自动取得授权。`has_connection=true` 只表示已有记录。当前 known-engine 页面可以直接点击“连接并授权”，用户确认后 new-api 会自动加入服务，无需预先订阅。创建个人服务后页面也会发起授权。
 
@@ -90,37 +91,25 @@ known-engine 检查 `success` 并取出 `data`，浏览器直接收到 `{"items"
 
 ### 连接健康状态
 
-同一用户重复连接已启用的服务时，只要服务配置和授权仍然有效，现有 MCP 会话就可以继续使用。暂停、重置授权或更换凭据仍会使原会话失效。
+同一用户重复连接已启用的服务时，只要服务配置和授权仍然有效，现有 MCP 会话就可以继续使用。暂停、删除授权或更换凭据仍会使原会话失效。
 
 new-api 控制台对自动识别且无需 OAuth 的服务复用本次协议协商。连接响应中的 `checked=true` 表示已完成检查。用户也可以在已连接服务的详情中手动检查。检查只协商协议，并在服务声明工具能力时读取工具列表，不调用工具。
 
 开关表示是否启用。绿色表示最近检查通过，灰色表示未检查、未连接、已暂停或服务已停用，琥珀色表示超时、限流、上游暂不可用或需授权，红色表示协议错误、访问被拒等检查失败。列表和详情可返回 `checked_at`（Unix 秒）、`check_duration_ms`（毫秒）和 `check_error`（预定义原因代码）。缺少耗时表示没有记录该次耗时。健康状态来自最近一次检查或授权反馈，不做后台轮询。
 
-## known-engine 维护指南：将开关与断开分开
+## 连接开关与删除授权
 
-**当前进度**　new-api 已支持暂停。known-engine 当前只实现了断开，以下 `PUT /v1/mcp/connections/{id}` 是待接入的接口。保留原来的 DELETE，不能把它用作关闭开关的请求。
+首次连接或需要重新授权时，使用 `POST /connections/:id/authorize` 进入浏览器确认流程。已连接或已暂停的服务用 `PUT` 切换，成功后重新查询状态。
 
-| 用户操作 | known-engine 后端向 new-api 发出的请求 | 生效范围 |
+| 操作 | 请求 | 结果 |
 | --- | --- | --- |
-| 关闭开关 | `PUT /api/integrations/mcp/connections/{id}`，请求体为 `{"enabled":false}` | 仅暂停当前用户，保留成员记录和有效授权，旧 MCP 会话及待完成的上游 OAuth 回调失效 |
-| 打开开关 | 复用 `POST /api/integrations/mcp/connections/{id}/authorize` 和下文的确认、回跳流程 | 用户在 new-api 确认。有效授权可以复用，只有需要上游授权时才跳转到提供方 |
-| 明确选择断开并清除授权 | `DELETE /api/integrations/mcp/connections/{id}` | 清除该用户在网关保存的 OAuth 授权，保留成员记录和服务配置。不会删除服务配置中的静态请求头 |
+| 关闭 | `PUT /connections/:id`，`{"enabled":false}` | 保留授权，旧 MCP 会话及待完成的上游 OAuth 回调失效。暂停期间无法调用工具 |
+| 开启 | `PUT /connections/:id`，`{"enabled":true}` | 复用同一用户、同一服务配置的有效授权或已确认无需 OAuth 的连接，无需浏览器跳转。恢复后重新初始化 MCP 会话 |
+| 确认删除授权 | `DELETE /connections/:id` | 清除网关保存的访问令牌和刷新令牌，保留服务记录、配置及静态请求头。再次使用 OAuth 服务需重新授权 |
+
+仅在 `status=connected` 时显示开启。暂停时 `status=paused`，`authorization_status` 仍可为 `authorized` 或 `not_required`。服务 `unavailable` 时禁用开关。尚未授权、授权已删除或需要重新授权时，直接开启返回 HTTP 409。此时重新查询状态，由用户发起授权。
 
 同一用户的所有应用和 API Key 都受开关影响，其他用户和上游 MCP Server 继续运行。暂停阻止后续网关请求，已经转发的工具操作不会被撤回。管理员禁用市场服务时，所有用户暂时无法调用，恢复时保留原有的授权和各自的开关状态。修改超时也保留授权。更换上游 URL、认证模式、凭据或 OAuth 客户端后需重新连接。
-
-### 维护人实施步骤
-
-1. 在 known-engine 的 `services/routers/mcp.py` 添加 `PUT /v1/mcp/connections/{server_id}`。复用 `User`、`ServerID`、`mcp_user` 和现有错误映射，要求请求体为布尔值 `false` 的 `enabled` 字段。当前用户从登录会话获取，禁止浏览器指定用户或凭据。
-2. 调用已有的 `services/mcp_gateway.py` 中的 `manage(user, 'PUT', f'/connections/{server_id}', body={'enabled': False})`。它会使用该用户绑定的模型密钥，无需单独取钥或传 Root 凭据。new-api 成功返回 HTTP 200 和 `{"success":true,"message":"","data":null}`，known-engine 可与断开接口一样返回 `{"success":true}`。
-3. 在 `frontend/src/api/mcp.ts` 增加暂停方法，在 `frontend/src/views/MCPPage.vue` 将关闭绑定到暂停、开启绑定到现有 `startAuthorization`。不要发送 `{"enabled":true}`，new-api 会返回 400。保留独立的断开按钮和二次确认。操作期间禁用重复点击，失败、取消或回跳后重新查询连接详情，页面以服务端结果为准。
-4. 开关和圆点只使用 `status === 'connected'`，开启为绿色，关闭为灰色。暂停且授权仍有效时会同时看到 `status=paused` 与 `authorization_status=authorized` 或 `not_required`。不要仅凭授权状态打开开关。服务 `unavailable` 时禁用开关。对已断开的记录重复暂停不会生成新授权。
-
-### 验收清单
-
-- 授权后关闭，详情为 `paused`，`has_connection=true`，原用户用任一有效 API Key 直接请求工具网关均返回 403，上游不收到新的工具请求。另一位已连接用户仍可调用。
-- 再开启并完成确认，原授权有效时不重复请求上游授权。重新初始化 MCP 会话后调用成功。用户取消确认时保持暂停。
-- 明确断开后，详情为 `disconnected`，保存的 OAuth 授权已清除，重新连接需要重新取得授权。静态请求头和无需授权的服务按原配置连接。
-- 在 `tests/L4_gateway/test_casdoor_api.py` 和 `frontend/src/views/__tests__/MCPPage.test.ts` 覆盖 PUT 与 DELETE 的区分、非法参数、跨用户访问、429 以及取消回跳。验证浏览器始终收不到用户 API Key、上游令牌或 Root 凭据。
 
 ## 模型密钥和缓存
 
@@ -131,7 +120,7 @@ GET /api/integrations/mcp/marketplace
 Authorization: Bearer sk-<用户的绑定密钥>
 ```
 
-new-api 每次都检查密钥状态、有效期、IP 限制和用户状态。该用户必须恰有一条 OAuth 绑定的 `model_token_id` 与密钥 ID 一致，且提供方配置有效。其他同名密钥无法用于管理。持有该绑定密钥的后端可管理此用户的服务，包括断开连接。请限制密钥的使用范围和出口 IP。
+new-api 每次都检查密钥状态、有效期、IP 限制和用户状态。该用户必须恰有一条 OAuth 绑定的 `model_token_id` 与密钥 ID 一致，且提供方配置有效。其他同名密钥无法用于管理。持有该绑定密钥的后端可管理此用户的服务，包括暂停、恢复和删除授权。请限制密钥的使用范围和出口 IP。
 
 - **缓存位于 known-engine 后端**。每个进程最多保留 1024 个加密的用户密钥，按本地用户、网关地址、服务凭据指纹、提供方 ID、issuer 和 subject 隔离。每次仍校验本地用户和身份绑定，连接状态和授权结果不缓存。
 - `NEW_API_MCP_KEY_CACHE_TTL_SECONDS` 未设置时默认为 `86400`（24 小时），从取钥时算起，命中不续期。设为 0 或负数可关闭。进程重启或条目被淘汰后会重新取钥。缓存加密优先使用 `ENCRYPTION_KEY`，否则从 `JWT_SECRET` 派生，两者均为空时不缓存。
@@ -194,7 +183,7 @@ new-api 在首次 OAuth 授权时优先申请上游 `WWW-Authenticate` 指定的
 
 - 如果服务允许匿名握手，直到调用工具或检查连接时才要求 OAuth，网关会保存首次授权所需的信息，返回 403 和 `MCP_AUTHORIZATION_REQUIRED`。用户可通过原有连接入口授权。
 - 已有 OAuth 授权时，工具返回 HTTP 403 和 `insufficient_scope`，网关向调用方返回 403 和 `MCP_UPSTREAM_FORBIDDEN`。网关保留原有授权、会话和最近的健康检查结果，不追加权限或重放工具调用。手动检查本身被拒时，详情会显示该次检查失败。
-- 需要重新发起授权时，用户可以在 new-api 中移除市场服务后重新添加，或重置个人服务。这两种操作都会先清除原连接凭据，重新授权仍使用上游声明的权限。暂停再恢复会复用有效授权。
+- 如需主动更换授权，用户可在市场服务或个人服务中选择“删除授权”，再发起连接。重新授权仍使用上游声明的权限。
 
 ### 排查工具调用
 

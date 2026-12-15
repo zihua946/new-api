@@ -46,7 +46,6 @@ func SetMCPRouter(engine *gin.Engine) {
 	session.POST("/personal/import", controller.MCPWriteServer)
 	session.PUT("/personal/:id", controller.MCPWriteServer)
 	session.DELETE("/personal/:id", controller.MCPWriteServer)
-	session.POST("/connections/:id/reset", controller.MCPConnect)
 	session.POST("/connections/:id/check", controller.MCPCheck)
 	session.POST("/connections/:id", controller.MCPConnect)
 	session.PUT("/connections/:id", controller.MCPConnect)

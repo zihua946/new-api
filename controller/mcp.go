@@ -182,27 +182,18 @@ func MCPConnect(c *gin.Context) {
 	}
 	var err error
 	defer func() { mcpAudit(c, c.GetInt("id"), "mcp.connection.change", err == nil) }()
-	reset := strings.HasSuffix(c.FullPath(), "/reset")
-	// Connect validates the session and server in the service. A direct
-	// mutation (including the disconnect before reset) needs its own check.
-	if reset || c.Request.Method != http.MethodPost {
+	if c.Request.Method == http.MethodPut || c.Request.Method == http.MethodDelete {
 		if _, _, err = service.ValidateLoginSession(identity); err != nil {
 			c.AbortWithStatus(http.StatusUnauthorized)
 			return
 		}
-		if _, err = model.GetMCPServerForUser(c.Param("id"), identity.UserID); err != nil {
+		var server *model.MCPServer
+		server, err = model.GetMCPServerForUser(c.Param("id"), identity.UserID)
+		if err != nil {
 			mcpLookupError(c, err)
 			return
 		}
-	}
-	if reset {
-		if err = model.DisconnectMCPConnection(identity.UserID, c.Param("id")); err != nil {
-			mcpError(c, err)
-			return
-		}
-	}
-	if c.Request.Method == http.MethodPut || c.Request.Method == http.MethodDelete {
-		err = changeMCPConnection(c, identity.UserID, c.Param("id"))
+		err = changeMCPConnection(c, identity.UserID, server)
 		if err != nil {
 			mcpError(c, err)
 			return
@@ -218,18 +209,20 @@ func MCPConnect(c *gin.Context) {
 	sendMCPConnection(c, c.Param("id"), result)
 }
 
-// A switch can pause an existing grant. Enabling still requires the consent flow.
-func changeMCPConnection(c *gin.Context, userID int, serverID string) error {
+func changeMCPConnection(c *gin.Context, userID int, server *model.MCPServer) error {
 	if c.Request.Method == http.MethodDelete {
-		return model.DisconnectMCPConnection(userID, serverID)
+		return model.DisconnectMCPConnection(userID, server.ID)
 	}
 	var input struct {
 		Enabled *bool `json:"enabled"`
 	}
-	if c.Request.Method != http.MethodPut || common.DecodeJsonBody(http.MaxBytesReader(c.Writer, c.Request.Body, mcpsvc.MaxBody), &input) != nil || input.Enabled == nil || *input.Enabled {
+	if c.Request.Method != http.MethodPut || common.DecodeJsonBody(http.MaxBytesReader(c.Writer, c.Request.Body, mcpsvc.MaxBody), &input) != nil || input.Enabled == nil {
 		return &mcpsvc.Failure{Status: 400, Message: "Invalid MCP configuration."}
 	}
-	return model.PauseMCPConnection(userID, serverID)
+	if *input.Enabled {
+		return mcpsvc.ResumeConnection(userID, server)
+	}
+	return model.PauseMCPConnection(userID, server.ID)
 }
 
 func sendMCPConnection(c *gin.Context, serverID string, result *mcpsvc.ConnectResult) {

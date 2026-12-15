@@ -145,6 +145,36 @@ func validateConnectionOwner(identity model.AuthSessionIdentity, integration *In
 	return nil
 }
 
+// ResumeConnection only restores access already approved by this user. It never
+// creates a membership, initiates discovery, or starts a browser authorization.
+func ResumeConnection(userID int, server *model.MCPServer) error {
+	if !server.Enabled {
+		return fail(http.StatusNotFound, "MCP server is unavailable.")
+	}
+	row, err := model.GetMCPConnection(userID, server.ID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return fail(http.StatusConflict, "Authorize this MCP server in the marketplace first.")
+	}
+	if err != nil {
+		return DatabaseUnavailable()
+	}
+	switch connectionAuthorization(server, row) {
+	case "authorized", "not_required":
+		return enableApprovedConnection(row)
+	case "reauthorize":
+		return fail(http.StatusConflict, "Authorize this MCP server again.")
+	default:
+		return fail(http.StatusConflict, "Authorize this MCP server in the marketplace first.")
+	}
+}
+
+func enableApprovedConnection(row *model.MCPUserConnection) error {
+	if row.Enabled {
+		return nil
+	}
+	return model.UpdateMCPConnection(row, map[string]any{"enabled": true, "revision": uuid.NewString()})
+}
+
 func StartConnection(ctx context.Context, serverID string, identity model.AuthSessionIdentity) (*ConnectResult, error) {
 	return startConnection(ctx, serverID, identity, nil, false)
 }
@@ -186,10 +216,7 @@ func startConnection(ctx context.Context, serverID string, identity model.AuthSe
 		if err = validateConnectionOwner(identity, integration); err != nil {
 			return nil, err
 		}
-		if !membership.Enabled {
-			err = model.UpdateMCPConnection(membership, map[string]any{"enabled": true, "revision": uuid.NewString()})
-		}
-		return &ConnectResult{}, err
+		return &ConnectResult{}, enableApprovedConnection(membership)
 	}
 	// Only a connection awaiting authorization can supply a tool challenge.
 	// Ignore stale challenges after revocation or a configuration change.

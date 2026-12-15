@@ -343,7 +343,7 @@ func updateMCPConnection(tx *gorm.DB, row *MCPUserConnection, updates map[string
 }
 
 // FinishMCPRefresh saves credentials for the claimed grant even if access was
-// paused/resumed while the issuer rotated its refresh token. Disconnect/reset
+// paused/resumed while the issuer rotated its refresh token. Deleting authorization
 // clears the claim; configuration changes invalidate the server revision.
 // This write must never enable access or restore a previous connection revision.
 func FinishMCPRefresh(ctx context.Context, row *MCPUserConnection, grantCipher string, rejected bool) error {

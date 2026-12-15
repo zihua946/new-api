@@ -2513,6 +2513,7 @@ func TestMCPReconnectDoesNotUndoPauseAfterConfigurationChanged(t *testing.T) {
 	view, err := mcp.ConnectionStatus(user.Id, updated)
 	require.NoError(t, err)
 	assert.Equal(t, "reauthorize", view.Status)
+	require.Error(t, mcp.ResumeConnection(user.Id, updated))
 	require.NoError(t, model.DisconnectMCPConnection(user.Id, server.ID))
 	page, err := mcp.ListServers(user.Id, "mine", 1, "")
 	require.NoError(t, err)

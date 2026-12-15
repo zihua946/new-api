@@ -28,22 +28,22 @@ export function MCPConnectionControls(props: {
   server: MCPServer
   pending: boolean
   onToggle: (enabled: boolean) => void
-  onReset: () => void
-  showReset?: boolean
+  onDeleteAuthorization: () => void
   children?: ReactNode
 }) {
   const { t } = useTranslation()
   return (
     <div className='flex flex-wrap items-center justify-end gap-3'>
-      {(props.showReset ?? props.server.has_connection) && (
+      {(props.server.authorization_status === 'authorized' ||
+        props.server.authorization_status === 'reauthorize') && (
         <Button
           variant='secondary'
           size='sm'
           className='rounded-full'
-          disabled={props.pending || !props.server.enabled}
-          onClick={props.onReset}
+          disabled={props.pending}
+          onClick={props.onDeleteAuthorization}
         >
-          {t('Reset')}
+          {t('Delete authorization')}
         </Button>
       )}
       {props.children}

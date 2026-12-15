@@ -183,10 +183,10 @@ test('an empty import disables submission and presents an accessible editor', ()
   ).toBeVisible()
 })
 
-test('the connection switch pauses without resetting, resumes saved credentials and disables pending actions', async () => {
+test('the connection switch pauses without deleting authorization, resumes saved credentials and disables pending actions', async () => {
   const user = userEvent.setup()
   const onToggle = vi.fn()
-  const onReset = vi.fn()
+  const onDeleteAuthorization = vi.fn()
   const server = {
     id: 'server',
     name: 'Credit',
@@ -197,50 +197,53 @@ test('the connection switch pauses without resetting, resumes saved credentials 
     has_client: true,
     has_connection: true,
     status: 'connected' as const,
+    authorization_status: 'authorized' as const,
   }
   const { rerender } = render(
     <MCPConnectionControls
       server={server}
       pending={false}
       onToggle={onToggle}
-      onReset={onReset}
+      onDeleteAuthorization={onDeleteAuthorization}
     />
   )
   const toggle = screen.getByRole('switch', { name: 'Connect: Credit' })
   expect(toggle).toBeChecked()
   await user.click(toggle)
   expect(onToggle).toHaveBeenLastCalledWith(false)
-  expect(onReset).not.toHaveBeenCalled()
+  expect(onDeleteAuthorization).not.toHaveBeenCalled()
   rerender(
     <MCPConnectionControls
       server={{ ...server, status: 'paused' }}
       pending={false}
       onToggle={onToggle}
-      onReset={onReset}
+      onDeleteAuthorization={onDeleteAuthorization}
     />
   )
   expect(toggle).not.toBeChecked()
   toggle.focus()
   await user.keyboard(' ')
   expect(onToggle).toHaveBeenLastCalledWith(true)
-  await user.click(screen.getByRole('button', { name: 'Reset' }))
-  expect(onReset).toHaveBeenCalledOnce()
+  await user.click(screen.getByRole('button', { name: 'Delete authorization' }))
+  expect(onDeleteAuthorization).toHaveBeenCalledOnce()
   rerender(
     <MCPConnectionControls
       server={server}
       pending
       onToggle={onToggle}
-      onReset={onReset}
+      onDeleteAuthorization={onDeleteAuthorization}
     />
   )
   expect(toggle).toHaveAttribute('aria-disabled', 'true')
   onToggle.mockClear()
   await user.click(toggle)
   expect(onToggle).not.toHaveBeenCalled()
-  expect(screen.getByRole('button', { name: 'Reset' })).toBeDisabled()
+  expect(
+    screen.getByRole('button', { name: 'Delete authorization' })
+  ).toBeDisabled()
 })
 
-test('a server without a saved connection offers a switch but no reset action', () => {
+test('a server without a saved connection offers a switch but no authorization deletion', () => {
   render(
     <MCPConnectionControls
       server={{
@@ -256,12 +259,12 @@ test('a server without a saved connection offers a switch but no reset action', 
       }}
       pending={false}
       onToggle={vi.fn()}
-      onReset={vi.fn()}
+      onDeleteAuthorization={vi.fn()}
     />
   )
   expect(screen.getByRole('switch', { name: 'Connect: New' })).not.toBeChecked()
   expect(
-    screen.queryByRole('button', { name: 'Reset' })
+    screen.queryByRole('button', { name: 'Delete authorization' })
   ).not.toBeInTheDocument()
 })
 
@@ -394,11 +397,11 @@ test('header paste accepts JSON and line pairs while rejecting duplicate names a
   }
 })
 
-test('personal cards expose reset and edit while market cards offer membership actions without editing', async () => {
+test('personal cards expose edit and removal while market cards offer membership actions without editing', async () => {
   const user = userEvent.setup()
   const onEdit = vi.fn()
   const onRemove = vi.fn()
-  const onReset = vi.fn()
+  const onDeleteAuthorization = vi.fn()
   const props = {
     server: {
       id: 'personal',
@@ -421,7 +424,7 @@ test('personal cards expose reset and edit while market cards offer membership a
     onDetails: vi.fn(),
     onEdit,
     onRemove,
-    onReset,
+    onDeleteAuthorization,
   }
   const { rerender } = render(<ServerCard {...props} />)
   expect(screen.getByRole('img', { name: 'Not connected' })).toHaveClass(
@@ -432,8 +435,9 @@ test('personal cards expose reset and edit while market cards offer membership a
   edit.focus()
   await user.keyboard('{Enter}')
   expect(onEdit).toHaveBeenCalledOnce()
-  await user.click(screen.getByRole('button', { name: 'Reset' }))
-  expect(onReset).toHaveBeenCalledOnce()
+  expect(
+    screen.queryByRole('button', { name: 'Delete authorization' })
+  ).not.toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Remove Tools' }))
   expect(onRemove).toHaveBeenCalledOnce()
   rerender(
@@ -446,7 +450,7 @@ test('personal cards expose reset and edit while market cards offer membership a
     screen.queryByRole('button', { name: 'Edit Tools' })
   ).not.toBeInTheDocument()
   expect(
-    screen.queryByRole('button', { name: 'Reset' })
+    screen.queryByRole('button', { name: 'Delete authorization' })
   ).not.toBeInTheDocument()
   rerender(<ServerCard {...props} market />)
   expect(screen.queryByRole('img')).not.toBeInTheDocument()

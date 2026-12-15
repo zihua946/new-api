@@ -63,7 +63,6 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/mcp/personal/import":       accessTokenSessionRule,
 	"PUT /api/mcp/personal/:id":           accessTokenSessionRule,
 	"DELETE /api/mcp/personal/:id":        accessTokenSessionRule,
-	"POST /api/mcp/connections/:id/reset": accessTokenSessionRule,
 	"POST /api/mcp/connections/:id/check": accessTokenSessionRule,
 	"POST /api/mcp/connections/:id":       accessTokenSessionRule,
 	"PUT /api/mcp/connections/:id":        accessTokenSessionRule,

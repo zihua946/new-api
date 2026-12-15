@@ -34,7 +34,7 @@ interface ServerCardProps {
   onAdd: () => void
   onToggle: (enabled: boolean) => void
   onRemove: () => void
-  onReset: () => void
+  onDeleteAuthorization: () => void
   onEdit: () => void
   onDetails: () => void
 }
@@ -65,7 +65,7 @@ export function ServerCard(props: ServerCardProps) {
           />
         )}
       </div>
-      <div className='min-w-0 flex-1'>
+      <div className='min-w-0 flex-1 basis-32'>
         <Button
           variant='link'
           onClick={props.onDetails}
@@ -92,7 +92,7 @@ export function ServerCard(props: ServerCardProps) {
           </p>
         )}
       </div>
-      <div className='ml-auto flex max-w-full shrink-0 items-center gap-2'>
+      <div className='ml-auto flex max-w-full items-center gap-2'>
         {props.market ? (
           <Button
             size='icon'
@@ -129,9 +129,8 @@ export function ServerCard(props: ServerCardProps) {
             <MCPConnectionControls
               server={props.server}
               pending={props.pending}
-              showReset={personal}
               onToggle={props.onToggle}
-              onReset={props.onReset}
+              onDeleteAuthorization={props.onDeleteAuthorization}
             >
               {personal && (
                 <Button

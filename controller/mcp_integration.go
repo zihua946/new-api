@@ -33,7 +33,7 @@ func MCPIntegrationConnection(c *gin.Context) {
 		return
 	}
 	if c.Request.Method == http.MethodPut || c.Request.Method == http.MethodDelete {
-		err = changeMCPConnection(c, userID, server.ID)
+		err = changeMCPConnection(c, userID, server)
 		mcpAudit(c, userID, "mcp.connection.change", err == nil)
 		if err != nil {
 			mcpError(c, err)
