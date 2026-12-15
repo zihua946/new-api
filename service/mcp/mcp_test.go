@@ -495,6 +495,10 @@ func TestMCPOperationalEditsPreserveConnectionsAndRejectStaleWrites(t *testing.T
 			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 			session := response.Header().Get("Mcp-Session-Id")
 			require.NotEmpty(t, session)
+			repeated, err := mcp.StartDashboardConnection(t.Context(), server.ID, identity.AuthSessionIdentity)
+			require.NoError(t, err)
+			assert.Empty(t, repeated.URL)
+			assert.Equal(t, 200, invoke(engine, server.ID, key, "tools/list", session).Code)
 			// The editor resubmits headers; normalization must compare their values.
 			delete(headers, "X-Tenant")
 			headers["x-tenant"] = "team"
@@ -2604,7 +2608,7 @@ func TestMCPOwnershipMigrationPreservesExistingCatalogAndMembership(t *testing.T
 	for _, column := range []string{"owner_user_id", "description", "edit_revision"} {
 		require.NoError(t, model.DB.Migrator().DropColumn(&model.MCPServer{}, column))
 	}
-	for _, column := range []string{"auth_status", "checked_at", "check_error", "challenge_cipher"} {
+	for _, column := range []string{"auth_status", "checked_at", "check_duration_ms", "check_error", "challenge_cipher"} {
 		require.NoError(t, model.DB.Migrator().DropColumn(&model.MCPUserConnection{}, column))
 	}
 	for range 2 {
@@ -4000,4 +4004,183 @@ func TestMCPManagementReadOutage(t *testing.T) {
 	p.request("GET", partnerBase+"/connections/missing1", p.key, "", 404)
 	require.NoError(t, model.DB.Where("user_id = ?", p.user.Id).Delete(&model.UserOAuthBinding{}).Error)
 	p.request("GET", path, p.key, "", 403)
+}
+
+func TestMCPDashboardConnectUsesOneNegotiation(t *testing.T) {
+	for _, tc := range []struct {
+		name, version string
+		want          []string
+		status        int
+		reason        string
+	}{
+		{"modern", "", []string{"server/discover", "tools/list"}, 200, ""},
+		{"legacy", "2025-06-18", []string{"server/discover", "initialize", "notifications/initialized", "tools/list", "DELETE"}, 200, ""},
+		{"unsupported", "2024-11-05", []string{"server/discover", "initialize", "DELETE"}, 422, "unsupported_version"},
+		{"overloaded", "", []string{"server/discover", "tools/list"}, 429, "rate_limited"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := partner(t)
+			var mu sync.Mutex
+			var calls []string
+			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				method := r.Header.Get("Mcp-Method")
+				if r.Method == http.MethodDelete {
+					method = "DELETE"
+				}
+				calls = append(calls, method)
+				if tc.version != "" && method != "server/discover" && method != "initialize" {
+					assert.Equal(t, "test-session", r.Header.Get("Mcp-Session-Id"))
+					if tc.status == 200 {
+						assert.Equal(t, tc.version, r.Header.Get("Mcp-Protocol-Version"))
+					}
+				}
+				w.Header().Set("Content-Type", "application/json")
+				switch method {
+				case "server/discover":
+					if tc.version != "" {
+						w.WriteHeader(400)
+						return
+					}
+					fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{}}}}`)
+				case "initialize":
+					w.Header().Set("Mcp-Session-Id", "test-session")
+					fmt.Fprintf(w, `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":%q,"serverInfo":{"name":"test","version":"1"},"capabilities":{"tools":{}}}}`, tc.version)
+				case "notifications/initialized":
+					w.WriteHeader(202)
+				case "tools/list":
+					if tc.status == 429 {
+						w.Header().Set("Retry-After", "18")
+						w.WriteHeader(429)
+						fmt.Fprint(w, "private upstream details")
+						return
+					}
+					fmt.Fprint(w, `{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}`)
+				case "DELETE":
+					w.WriteHeader(204)
+				default:
+					t.Errorf("unexpected upstream method %q", method)
+					w.WriteHeader(405)
+				}
+			}))
+			t.Cleanup(up.Close)
+			server := addServer(t, up.URL, "auto")
+			response := p.request("POST", "/api/mcp/connections/"+server.ID, p.session, "{}", tc.status)
+			mu.Lock()
+			assert.Equal(t, tc.want, calls)
+			mu.Unlock()
+			list := p.request("GET", "/api/mcp/connections", p.session, "", 200)
+			var page struct{ Data mcp.ServerPage }
+			require.NoError(t, common.Unmarshal(list.Body.Bytes(), &page))
+			require.Len(t, page.Data.Items, 1)
+			view := page.Data.Items[0]
+			assert.Positive(t, view.CheckedAt)
+			require.NotNil(t, view.CheckDurationMS)
+			assert.GreaterOrEqual(t, *view.CheckDurationMS, int64(0))
+			assert.Equal(t, tc.reason, view.CheckError)
+			assert.NotContains(t, list.Body.String(), "private upstream details")
+			if tc.status == 200 {
+				assert.Contains(t, response.Body.String(), `"checked":true`)
+				assert.Equal(t, "ok", view.CheckStatus)
+				assert.Equal(t, "connected", view.Status)
+			} else {
+				assert.Equal(t, "error", view.CheckStatus)
+				if tc.status == 422 {
+					assert.Equal(t, "disconnected", view.Status)
+				} else {
+					assert.Equal(t, "connected", view.Status)
+					assert.Equal(t, "18", response.Header().Get("Retry-After"))
+				}
+			}
+		})
+	}
+}
+
+func TestMCPRefreshWaitsForClaimAndRevalidates(t *testing.T) {
+	for _, revoke := range []bool{false, true} {
+		t.Run(fmt.Sprintf("revoke_key=%t", revoke), func(t *testing.T) {
+			user, proof := fixture(t)
+			up := mockUpstream(t)
+			up.Expires.Store(1)
+			server := addServer(t, up.Resource, "oauth")
+			complete(t, server, start(t, server, proof, up), up)
+			engine, key := gateway(t, user.Id)
+			// Let an independent revision own the refresh, as another instance would.
+			up.Expires.Store(3600)
+			up.refreshStarted, up.refreshContinue = make(chan struct{}), make(chan struct{})
+			var release sync.Once
+			resume := func() { release.Do(func() { close(up.refreshContinue) }) }
+			defer resume()
+			first := make(chan *httptest.ResponseRecorder, 1)
+			go func() { first <- invoke(engine, server.ID, key, "tools/list", "") }()
+			select {
+			case <-up.refreshStarted:
+			case early := <-first:
+				t.Fatalf("refresh ended with %d", early.Code)
+			}
+			require.NoError(t, model.PauseMCPConnection(user.Id, server.ID))
+			_, err := mcp.StartConnection(t.Context(), server.ID, proof.AuthSessionIdentity)
+			require.NoError(t, err)
+			contended := make(chan struct{}, 1)
+			require.NoError(t, model.DB.Callback().Update().After("gorm:commit_or_rollback_transaction").Register("peer_refresh", func(tx *gorm.DB) {
+				if tx.RowsAffected == 0 && tx.Error == nil {
+					select {
+					case contended <- struct{}{}:
+					default:
+					}
+				}
+			}))
+			second := make(chan *httptest.ResponseRecorder, 1)
+			go func() { second <- invoke(engine, server.ID, key, "tools/call", "") }()
+			select {
+			case <-contended:
+			case early := <-second:
+				t.Fatalf("waiter ended with %d", early.Code)
+			}
+			if revoke {
+				require.NoError(t, model.DB.Model(&model.Token{}).Where("user_id = ?", user.Id).Update("status", common.TokenStatusDisabled).Error)
+			}
+			resume()
+			assert.Equal(t, 403, (<-first).Code)
+			response := <-second
+			assert.EqualValues(t, 1, up.Refreshes.Load())
+			if revoke {
+				assert.Equal(t, 401, response.Code)
+				assert.Zero(t, up.Calls.Load())
+			} else {
+				assert.Equal(t, 200, response.Code)
+				assert.EqualValues(t, 1, up.Calls.Load())
+			}
+		})
+	}
+}
+
+func TestMCPCheckRefreshPendingPreservesHealth(t *testing.T) {
+	user, proof := fixture(t)
+	up := mockUpstream(t)
+	up.Expires.Store(1)
+	server := addServer(t, up.Resource, "oauth")
+	complete(t, server, start(t, server, proof, up), up)
+	row, err := model.GetMCPConnection(user.Id, server.ID)
+	require.NoError(t, err)
+	require.NoError(t, model.UpdateMCPConnection(row, map[string]any{
+		"refresh_claim": uuid.NewString(), "refresh_until": time.Now().Unix() + 45,
+		"checked_at": 1700000000, "check_duration_ms": 15,
+	}))
+	engine := gin.New()
+	router.SetMCPRouter(engine)
+	res := httptest.NewRecorder()
+	engine.ServeHTTP(res, dashboardCheckRequest(t, proof.AuthSessionIdentity, server.ID))
+	assert.Equal(t, 503, res.Code)
+	assert.Contains(t, res.Body.String(), "MCP_REFRESH_PENDING")
+	assert.Equal(t, "2", res.Header().Get("Retry-After"))
+	view, err := mcp.ConnectionStatus(user.Id, server)
+	require.NoError(t, err)
+	assert.Equal(t, "ok", view.CheckStatus)
+	assert.EqualValues(t, 1700000000, view.CheckedAt)
+	require.NotNil(t, view.CheckDurationMS)
+	assert.EqualValues(t, 15, *view.CheckDurationMS)
+	assert.Zero(t, up.Refreshes.Load())
+	assert.Zero(t, up.Calls.Load())
 }

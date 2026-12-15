@@ -290,5 +290,5 @@ func IntegrationConsent(ticket string, identity model.AuthSessionIdentity, consu
 }
 
 func (request *IntegrationRequest) Connect(ctx context.Context, identity model.AuthSessionIdentity) (*ConnectResult, error) {
-	return startConnection(ctx, request.ServerID, identity, request)
+	return startConnection(ctx, request.ServerID, identity, request, false)
 }

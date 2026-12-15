@@ -38,6 +38,9 @@ type ServerView struct {
 	AuthorizationStatus  string            `json:"authorization_status"`
 	ScopeUpgradeRequired bool              `json:"scope_upgrade_required,omitempty"`
 	CheckStatus          string            `json:"check_status"`
+	CheckedAt            int64             `json:"checked_at,omitempty"`
+	CheckDurationMS      *int64            `json:"check_duration_ms,omitempty"`
+	CheckError           string            `json:"check_error,omitempty"`
 	HeaderNames          []string          `json:"header_names,omitempty"`
 	Name                 string            `json:"name"`
 	Type                 string            `json:"type"`
@@ -124,10 +127,17 @@ func serverView(server *model.MCPServer, row *model.MCPUserConnection, base stri
 	}
 	if row != nil {
 		view.HasConnection = true
-		if row.CheckedAt > 0 {
+		if row.CheckedAt > 0 && row.ServerRevision == server.Revision {
+			view.CheckedAt, view.CheckDurationMS = row.CheckedAt, row.CheckDurationMS
 			view.CheckStatus = "ok"
 			if row.CheckError != "" {
 				view.CheckStatus = "error"
+				switch row.CheckError {
+				case "timeout", "rate_limited", "upstream", "unsupported_version", "protocol", "access_denied", "authorization":
+					view.CheckError = row.CheckError
+				default:
+					view.CheckError = "failed"
+				}
 			}
 		}
 		if row.AuthStatus == "reauthorize" {
@@ -144,7 +154,6 @@ func serverView(server *model.MCPServer, row *model.MCPUserConnection, base stri
 			}
 		}
 		if row.ServerRevision != server.Revision {
-			view.CheckStatus = "unknown"
 			// A membership without a connection has no prior access to renew.
 			if row.Enabled || row.AuthStatus != "" || row.GrantCipher != "" {
 				view.AuthorizationStatus = "reauthorize"

@@ -202,7 +202,7 @@ func MCPConnect(c *gin.Context) {
 		common.ApiSuccess(c, nil)
 		return
 	}
-	result, err := mcpsvc.StartConnection(c.Request.Context(), c.Param("id"), identity)
+	result, err := mcpsvc.StartDashboardConnection(c.Request.Context(), c.Param("id"), identity)
 	if err != nil {
 		mcpError(c, err)
 		return

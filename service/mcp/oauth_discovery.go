@@ -211,58 +211,10 @@ func discoveryUnavailable(err error) bool {
 	return errors.As(err, &failure) && (failure.Status == http.StatusTooManyRequests || failure.Status >= 500)
 }
 
-func discover(ctx context.Context, server *model.MCPServer, challenge *oauthChallenge) (*discovery, bool, error) {
+func discoverOAuth(ctx context.Context, server *model.MCPServer, challenge *oauthChallenge, responseHeaders http.Header) (*discovery, error) {
 	u, err := endpoint(server.URL)
 	if err != nil {
-		return nil, false, err
-	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(server.Timeout)*time.Second)
-	defer cancel()
-	headers := make(http.Header)
-	if server.HeadersCipher != "" {
-		var saved map[string]string
-		if err = open(server.HeadersCipher, "headers:"+server.ID, &saved); err != nil {
-			return nil, false, err
-		}
-		for name, value := range saved {
-			headers.Set(name, value)
-		}
-	}
-	headers.Set("Mcp-Protocol-Version", modernProtocolVersion)
-	client := httpClient(time.Duration(server.Timeout) * time.Second)
-	responseHeaders, reply, probeErr := probeCall(ctx, client, server.URL, headers, "server/discover")
-	var failure *Failure
-	legacy := errors.As(probeErr, &failure) && (failure.Status == 400 || failure.Status == 404 || failure.Status == 405) ||
-		reply != nil && reply.Error != nil && reply.Error.Code == -32601
-	if !legacy && probeErr != nil && reply != nil {
-		// A recognized modern error is a protocol failure, not a request
-		// for OAuth discovery or a reason to send a legacy initialize.
-		return nil, false, probeErr
-	}
-	if legacy {
-		headers.Set("Mcp-Protocol-Version", "2025-11-25")
-		responseHeaders, _, probeErr = probeCall(ctx, client, server.URL, headers, "initialize")
-		if session := responseHeaders.Get("Mcp-Session-Id"); probeErr == nil && session != "" && len(session) <= 4096 {
-			request, requestErr := http.NewRequestWithContext(ctx, http.MethodDelete, server.URL, nil)
-			if requestErr == nil {
-				request.Header = headers.Clone()
-				request.Header.Del("Mcp-Method")
-				request.Header.Set("Mcp-Session-Id", session)
-				if response, requestErr := client.Do(request); requestErr == nil {
-					response.Body.Close()
-				}
-			}
-		}
-	}
-	if discoveryUnavailable(probeErr) {
-		return nil, false, probeErr
-	}
-	if probeErr == nil && server.AuthMode == "auto" && challenge == nil {
-		if !legacy {
-			_, err = reply.discoveryHasTools()
-			return nil, false, err
-		}
-		return nil, false, nil
+		return nil, err
 	}
 	params := bearerParameters(responseHeaders.Values("WWW-Authenticate"))
 	if challenge != nil {
@@ -284,7 +236,7 @@ func discover(ctx context.Context, server *model.MCPServer, challenge *oauthChal
 	for _, location := range locations {
 		err = requestJSON(ctx, http.MethodGet, location, nil, nil, &resource)
 		if discoveryUnavailable(err) {
-			return nil, false, err
+			return nil, err
 		}
 		if err == nil {
 			break
@@ -294,23 +246,23 @@ func discover(ctx context.Context, server *model.MCPServer, challenge *oauthChal
 	// identify the same resource, without decoding reserved path separators.
 	resourceURL, resourceErr := endpoint(resource.Resource)
 	if err != nil || resourceErr != nil || resourceURL.String() != u.String() || len(resource.Servers) == 0 || len(resource.Servers) > 16 {
-		return nil, false, fail(422, "MCP OAuth discovery is unavailable. Check the authentication mode.")
+		return nil, fail(422, "MCP OAuth discovery is unavailable. Check the authentication mode.")
 	}
 	issuer := resource.Servers[0]
 	if server.ClientCipher != "" {
 		var stored OAuthClient
 		if err = open(server.ClientCipher, "client:"+server.ID, &stored); err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		if slices.Contains(resource.Servers, stored.Issuer) {
 			issuer = stored.Issuer
 		} else if !stored.Registered {
-			return nil, false, fail(422, "The MCP OAuth issuer no longer matches the configured client.")
+			return nil, fail(422, "The MCP OAuth issuer no longer matches the configured client.")
 		}
 	}
 	i, err := endpoint(issuer)
 	if err != nil || i.RawQuery != "" {
-		return nil, false, fail(422, "Invalid MCP OAuth issuer.")
+		return nil, fail(422, "Invalid MCP OAuth issuer.")
 	}
 	authOrigin := i.Scheme + "://" + i.Host
 	locations = []string{authOrigin + "/.well-known/oauth-authorization-server" + i.EscapedPath(), authOrigin + "/.well-known/openid-configuration" + i.EscapedPath()}
@@ -321,18 +273,18 @@ func discover(ctx context.Context, server *model.MCPServer, challenge *oauthChal
 	for _, location := range locations {
 		err = requestJSON(ctx, http.MethodGet, location, nil, nil, &meta)
 		if discoveryUnavailable(err) {
-			return nil, false, err
+			return nil, err
 		}
 		if err == nil {
 			break
 		}
 	}
 	if err != nil || meta.Issuer != issuer || !slices.Contains(meta.PKCE, "S256") {
-		return nil, false, fail(422, "MCP OAuth metadata must declare a matching issuer and PKCE S256.")
+		return nil, fail(422, "MCP OAuth metadata must declare a matching issuer and PKCE S256.")
 	}
 	for _, target := range []string{meta.Authorization, meta.Token} {
 		if _, err = endpoint(target); err != nil {
-			return nil, false, err
+			return nil, err
 		}
 	}
 	scopes := params["scope"]
@@ -342,7 +294,7 @@ func discover(ctx context.Context, server *model.MCPServer, challenge *oauthChal
 	if scopes == "" {
 		scopes = strings.Join(resource.Scopes, " ")
 	}
-	return &discovery{OAuthMetadata: meta, Resource: resource.Resource, Scopes: scopes}, true, nil
+	return &discovery{OAuthMetadata: meta, Resource: resource.Resource, Scopes: scopes}, nil
 }
 
 func CallbackURL(serverID string) (string, error) {

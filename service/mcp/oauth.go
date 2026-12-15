@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -80,9 +81,10 @@ type oauthFlow struct {
 }
 
 type ConnectResult struct {
-	URL    string `json:"authorization_url,omitempty"`
-	State  string `json:"-"`
-	Cookie string `json:"-"`
+	Checked bool   `json:"checked,omitempty"`
+	URL     string `json:"authorization_url,omitempty"`
+	State   string `json:"-"`
+	Cookie  string `json:"-"`
 }
 
 func CookieName(state string) string {
@@ -91,10 +93,16 @@ func CookieName(state string) string {
 }
 
 func StartConnection(ctx context.Context, serverID string, identity model.AuthSessionIdentity) (*ConnectResult, error) {
-	return startConnection(ctx, serverID, identity, nil)
+	return startConnection(ctx, serverID, identity, nil, false)
 }
 
-func startConnection(ctx context.Context, serverID string, identity model.AuthSessionIdentity, integration *IntegrationRequest) (result *ConnectResult, err error) {
+// StartDashboardConnection completes the dashboard's automatic check in the
+// discovery session when possible. OAuth callbacks and resumes check separately.
+func StartDashboardConnection(ctx context.Context, serverID string, identity model.AuthSessionIdentity) (*ConnectResult, error) {
+	return startConnection(ctx, serverID, identity, nil, true)
+}
+
+func startConnection(ctx context.Context, serverID string, identity model.AuthSessionIdentity, integration *IntegrationRequest, check bool) (*ConnectResult, error) {
 	if _, _, err := service.ValidateLoginSession(identity); err != nil {
 		return nil, err
 	}
@@ -115,18 +123,17 @@ func startConnection(ctx context.Context, serverID string, identity model.AuthSe
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		if err != nil {
-			// A failed probe must not erase membership or overwrite a newer attempt.
-			_ = model.UpdateMCPConnection(membership, map[string]any{"checked_at": time.Now().Unix(), "check_error": "MCP connection check failed."})
-		}
-	}()
 	var challenge *oauthChallenge
 	if membership.ServerRevision == server.Revision && membership.ChallengeCipher != "" && (server.AuthMode == "auto" || server.AuthMode == "oauth") {
 		challenge = &oauthChallenge{}
 		if err = open(membership.ChallengeCipher, "challenge:"+membership.ID, challenge); err != nil {
 			return nil, err
 		}
+	}
+	// Repeating connect on an active connection must not invalidate MCP sessions.
+	// A pending scope challenge still needs a new consent flow.
+	if membership.Enabled && membership.ServerRevision == server.Revision && challenge == nil && membership.GrantCipher == "" && server.AuthMode != "oauth" {
+		return &ConnectResult{}, nil
 	}
 	// Resume an unchanged saved grant before discovery or client management.
 	// Token refresh remains in connectionToken, shared by checks and gateway calls.
@@ -136,15 +143,34 @@ func startConnection(ctx context.Context, serverID string, identity model.AuthSe
 			if err = service.ValidateStepUpIdentity(identity); err != nil {
 				return nil, err
 			}
-			err = model.UpdateMCPConnection(membership, map[string]any{"enabled": true, "revision": uuid.NewString()})
+			if !membership.Enabled {
+				err = model.UpdateMCPConnection(membership, map[string]any{"enabled": true, "revision": uuid.NewString()})
+			}
 			return &ConnectResult{}, err
 		}
 	}
 	var meta *discovery
+	var probe protocolProbe
+	start := time.Now()
+	probeCtx, cancel := context.WithTimeout(ctx, time.Duration(server.Timeout)*time.Second)
+	defer cancel()
 	oauthRequired := server.AuthMode == "oauth"
 	if server.AuthMode == "auto" || oauthRequired {
-		meta, oauthRequired, err = discover(ctx, server, challenge)
+		defer probe.close(ctx)
+		headers, probeErr := probe.negotiate(probeCtx, server, "")
+		// Only ordinary HTTP denials or an explicitly required OAuth flow
+		// warrant metadata discovery. Preserve protocol and transport errors.
+		var failure *Failure
+		if probeErr != nil && (!errors.As(probeErr, &failure) || !slices.Contains([]int{400, 403, 404, 405}, failure.Status) || headers == nil) {
+			err = probeErr
+		} else if probeErr != nil || oauthRequired || challenge != nil {
+			oauthRequired = true
+			meta, err = discoverOAuth(probeCtx, server, challenge, headers)
+		}
 		if err != nil {
+			if ctx.Err() == nil && membership.ServerRevision == server.Revision {
+				_ = model.UpdateMCPConnection(membership, checkUpdates(start, err))
+			}
 			return nil, err
 		}
 	}
@@ -176,6 +202,21 @@ func startConnection(ctx context.Context, serverID string, identity model.AuthSe
 	}
 	row := current
 	row.ServerRevision = server.Revision
+	if !oauthRequired {
+		revision := uuid.NewString()
+		updates := map[string]any{"server_revision": server.Revision, "revision": revision, "enabled": true,
+			"grant_cipher": "", "refresh_claim": "", "refresh_until": 0, "auth_status": "none",
+			"challenge_cipher": "", "checked_at": 0, "check_duration_ms": nil, "check_error": ""}
+		if err = model.UpdateMCPConnection(row, updates); err != nil {
+			return nil, err
+		}
+		if check && server.AuthMode == "auto" {
+			row.Revision, row.GrantCipher, row.RefreshClaim = revision, "", ""
+			err = recordCheck(identity, server, row, start, probe.check(probeCtx))
+			return &ConnectResult{Checked: true}, err
+		}
+		return &ConnectResult{}, nil
+	}
 	upgradeHash := ""
 	if challenge != nil && membership.GrantCipher != "" && server.Revision == previousServerRevision {
 		if current.ChallengeCipher != membership.ChallengeCipher || current.GrantCipher == "" {
@@ -197,15 +238,10 @@ func startConnection(ctx context.Context, serverID string, identity model.AuthSe
 		if challenge != nil {
 			challengeCipher = membership.ChallengeCipher
 		}
-		if err = model.UpdateMCPConnection(row, map[string]any{"server_revision": server.Revision, "revision": revision, "enabled": false, "grant_cipher": "", "refresh_claim": "", "refresh_until": 0, "auth_status": "oauth", "challenge_cipher": challengeCipher, "checked_at": 0, "check_error": ""}); err != nil {
+		if err = model.UpdateMCPConnection(row, map[string]any{"server_revision": server.Revision, "revision": revision, "enabled": false, "grant_cipher": "", "refresh_claim": "", "refresh_until": 0, "auth_status": "oauth", "challenge_cipher": challengeCipher, "checked_at": 0, "check_duration_ms": nil, "check_error": ""}); err != nil {
 			return nil, err
 		}
 		row.Revision = revision
-	}
-	membership = row
-	if !oauthRequired {
-		err = model.UpdateMCPConnection(row, map[string]any{"enabled": true, "auth_status": "none"})
-		return &ConnectResult{}, err
 	}
 	verifier := oauth2.GenerateVerifier()
 	cookieBytes := make([]byte, 32)
@@ -321,7 +357,7 @@ func CompleteConnection(ctx context.Context, serverID, state, cookie, code, issu
 	if err != nil {
 		return result, err
 	}
-	updates := map[string]any{"enabled": true, "grant_cipher": encrypted, "challenge_cipher": "", "auth_status": "oauth", "checked_at": 0, "check_error": ""}
+	updates := map[string]any{"enabled": true, "grant_cipher": encrypted, "challenge_cipher": "", "auth_status": "oauth", "checked_at": 0, "check_duration_ms": nil, "check_error": ""}
 	if flow.UpgradeHash != "" {
 		updates["revision"] = uuid.NewString()
 		updates["refresh_claim"], updates["refresh_until"] = "", 0
@@ -423,18 +459,60 @@ func connectionToken(ctx context.Context, row *model.MCPUserConnection) (string,
 	}
 }
 
+func activeRefreshConnection(ctx context.Context, row *model.MCPUserConnection) (*model.MCPUserConnection, error) {
+	server, current, err := model.GetMCPGatewayConnection(ctx, row.UserID, row.ServerID)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, DatabaseUnavailable()
+	}
+	if err != nil || !server.Enabled || server.Revision != row.ServerRevision || !current.Enabled || current.GrantCipher == "" ||
+		current.ID != row.ID || current.Revision != row.Revision || current.ServerRevision != server.Revision {
+		return nil, fail(403, "Authorize this MCP server again.")
+	}
+	return current, nil
+}
+
+// The peer owns the rotating refresh token. Wait only for its committed result,
+// never exchange the same token here or replay an upstream tool request.
+func waitForRefresh(ctx context.Context, row *model.MCPUserConnection) (refreshedToken, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	pending := &Failure{Status: 503, Message: "MCP authorization is refreshing. Retry shortly.", RetryAfter: 2}
+	for delay := 50 * time.Millisecond; ; delay = min(delay*2, 400*time.Millisecond) {
+		select {
+		case <-ctx.Done():
+			return refreshedToken{}, pending
+		case <-time.After(delay):
+		}
+		current, err := activeRefreshConnection(ctx, row)
+		if err != nil {
+			return refreshedToken{}, err
+		}
+		if current.RefreshClaim != "" {
+			continue
+		}
+		if current.GrantCipher == row.GrantCipher {
+			// A transient failure released the claim without rotating credentials.
+			return refreshedToken{}, pending
+		}
+		var grant OAuthGrant
+		if err := open(current.GrantCipher, "grant:"+row.ID, &grant); err != nil {
+			return refreshedToken{}, err
+		}
+		if grant.AccessToken == "" || grant.ExpiresAt != 0 && grant.ExpiresAt <= time.Now().Unix() {
+			return refreshedToken{}, pending
+		}
+		return refreshedToken{grant.AccessToken, current.GrantCipher}, nil
+	}
+}
+
 func refreshGrant(row model.MCPUserConnection) (any, error) {
 	// Leave time for persistence after the token endpoint's 20s deadline and
 	// finish before the 45s cross-instance claim expires.
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
-	server, current, err := model.GetMCPGatewayConnection(ctx, row.UserID, row.ServerID)
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, DatabaseUnavailable()
-	}
-	if err != nil || !server.Enabled || server.Revision != row.ServerRevision || !current.Enabled ||
-		current.ID != row.ID || current.Revision != row.Revision || current.ServerRevision != server.Revision {
-		return nil, fail(403, "Authorize this MCP server again.")
+	current, err := activeRefreshConnection(ctx, &row)
+	if err != nil {
+		return nil, err
 	}
 	var grant OAuthGrant
 	if err = open(current.GrantCipher, "grant:"+row.ID, &grant); err != nil {
@@ -448,12 +526,12 @@ func refreshGrant(row model.MCPUserConnection) (any, error) {
 	}
 	claim := uuid.NewString()
 	write := model.DB.WithContext(ctx).Model(&model.MCPUserConnection{}).Where("id = ? AND revision = ? AND grant_cipher = ? AND enabled = ?", current.ID, current.Revision, current.GrantCipher, true).
-		Where("refresh_claim = ? OR refresh_until < ?", "", time.Now().Unix()).Updates(map[string]any{"refresh_claim": claim, "refresh_until": time.Now().Add(45 * time.Second).Unix()})
+		Where("refresh_claim = ? OR refresh_claim IS NULL OR refresh_until < ?", "", time.Now().Unix()).Updates(map[string]any{"refresh_claim": claim, "refresh_until": time.Now().Add(45 * time.Second).Unix()})
 	if write.Error != nil {
-		return nil, write.Error
+		return nil, DatabaseUnavailable()
 	}
 	if write.RowsAffected != 1 {
-		return nil, fail(503, "MCP authorization is refreshing. Retry shortly.")
+		return waitForRefresh(ctx, current)
 	}
 	current.RefreshClaim = claim
 	err = exchangeToken(ctx, &grant, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {grant.RefreshToken}})

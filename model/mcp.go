@@ -73,6 +73,7 @@ type MCPUserConnection struct {
 	ChallengeCipher string    `json:"-" gorm:"type:text"`
 	AuthStatus      string    `json:"-" gorm:"type:varchar(16)"`
 	CheckedAt       int64     `json:"-"`
+	CheckDurationMS *int64    `json:"-" gorm:"type:bigint"`
 	CheckError      string    `json:"-" gorm:"type:varchar(200)"`
 	RefreshClaim    string    `json:"-" gorm:"type:varchar(36)"`
 	RefreshUntil    int64     `json:"-" gorm:"type:bigint"`
@@ -315,13 +316,13 @@ func RecordMCPAuthorizationChallenge(row *MCPUserConnection, challengeCipher str
 			query = query.Where("challenge_cipher = ?", row.ChallengeCipher)
 		}
 		return updateMCPConnection(query, row, map[string]any{
-			"challenge_cipher": challengeCipher, "checked_at": now, "check_error": "MCP connection check failed.",
+			"challenge_cipher": challengeCipher, "checked_at": now, "check_duration_ms": nil, "check_error": "authorization",
 		})
 	}
 	return updateMCPConnection(query, row, map[string]any{
 		"enabled": false, "auth_status": "oauth", "challenge_cipher": challengeCipher,
 		"grant_cipher": "", "revision": uuid.NewString(), "refresh_claim": "", "refresh_until": 0,
-		"checked_at": now, "check_error": "MCP connection check failed.",
+		"checked_at": now, "check_duration_ms": nil, "check_error": "authorization",
 	})
 }
 
@@ -383,7 +384,7 @@ func FinishMCPRefresh(ctx context.Context, row *MCPUserConnection, grantCipher s
 
 func DisconnectMCPConnection(userID int, serverID string) error {
 	return DB.Model(&MCPUserConnection{}).Where("user_id = ? AND server_id = ?", userID, serverID).
-		Updates(map[string]any{"enabled": false, "grant_cipher": "", "revision": uuid.NewString(), "refresh_claim": "", "refresh_until": 0, "auth_status": "", "challenge_cipher": "", "checked_at": 0, "check_error": ""}).Error
+		Updates(map[string]any{"enabled": false, "grant_cipher": "", "revision": uuid.NewString(), "refresh_claim": "", "refresh_until": 0, "auth_status": "", "challenge_cipher": "", "checked_at": 0, "check_duration_ms": nil, "check_error": ""}).Error
 }
 
 // Pausing preserves credentials but invalidates pending callbacks and MCP sessions.
