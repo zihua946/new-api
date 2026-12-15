@@ -120,6 +120,7 @@ type upstream struct {
 	ExchangeFailure       int
 	ExchangeError         string
 	GrantedScope          string
+	ResourceScopes        []string
 	RejectAccess          atomic.Bool
 	ClientReads           atomic.Int32
 	ManagementStatus      int
@@ -141,7 +142,7 @@ type upstream struct {
 
 func mockUpstream(t *testing.T) *upstream {
 	t.Helper()
-	up := &upstream{}
+	up := &upstream{ResourceScopes: []string{"user"}}
 	up.Expires.Store(3600)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -200,7 +201,7 @@ func mockUpstream(t *testing.T) *upstream {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			writeJSON(t, w, map[string]any{"resource": up.Resource, "authorization_servers": []string{up.URL}, "scopes_supported": []string{"user"}})
+			writeJSON(t, w, map[string]any{"resource": up.Resource, "authorization_servers": []string{up.URL}, "scopes_supported": up.ResourceScopes})
 		case "/.well-known/oauth-authorization-server":
 			writeJSON(t, w, map[string]any{"issuer": up.URL, "authorization_endpoint": up.URL + "/authorize", "token_endpoint": up.URL + "/token",
 				"registration_endpoint": up.URL + "/register", "code_challenge_methods_supported": []string{"S256"}, "token_endpoint_auth_methods_supported": []string{"client_secret_post"}, "authorization_response_iss_parameter_supported": true})
@@ -828,22 +829,51 @@ func TestMCPRefreshDoesNotRestoreInvalidatedGrant(t *testing.T) {
 	}
 }
 
-func TestMCPLateRefreshCannotReplaceScopeUpgrade(t *testing.T) {
+func TestMCPLegacyAuthorizationCannotReplaceActiveGrant(t *testing.T) {
 	user, identity := fixture(t)
 	up := mockUpstream(t)
 	up.Expires.Store(1)
 	server := addServer(t, up.Resource, "oauth")
 	complete(t, server, start(t, server, identity, up), up)
-	engine, key := gateway(t, user.Id)
-	up.AnonymousHandshake, up.ToolAuthStatus = true, 403
-	up.ToolChallenge = `Bearer error="insufficient_scope", resource_metadata="` + up.URL + `/protected-tools", scope="write"`
-	up.RejectAccess.Store(true)
-	res := invoke(engine, server.ID, key, "tools/call", "")
-	require.Contains(t, res.Body.String(), "MCP_AUTHORIZATION_REQUIRED")
-	upgrade := start(t, server, identity, up)
+	row, err := model.GetMCPConnection(user.Id, server.ID)
+	require.NoError(t, err)
 
-	// Block the first refresh after starting the browser flow.
-	up.Refreshes.Store(0)
+	// Simulate an open browser flow from the previous version. Its connection
+	// revision is still current, even though a grant already exists.
+	pending := sealMCPFixture(t, "challenge:"+row.ID, map[string]string{
+		"Metadata": up.URL + "/protected-tools", "Scope": "write",
+		"PreviousScopes": "user", "Issuer": up.URL, "Resource": up.Resource,
+	})
+	require.NoError(t, model.UpdateMCPConnection(row, map[string]any{
+		"challenge_cipher": pending, "check_error": "authorization", "checked_at": time.Now().Unix(),
+	}))
+	cookie := uuid.NewString()
+	digest := sha256.Sum256([]byte(cookie))
+	payload := sealMCPFixture(t, "flow:"+server.ID, map[string]any{
+		"CookieHash": base64.RawURLEncoding.EncodeToString(digest[:]), "Authorization": identity,
+		"ServerRevision": server.Revision, "ConnectionRevision": row.Revision,
+		"UpgradeHash": model.AccessTokenFingerprint(pending),
+		"Meta":        map[string]string{"issuer": up.URL, "token_endpoint": up.URL + "/token", "Resource": up.Resource},
+		"Client":      mcp.OAuthClient{ID: "gateway-client-1", Method: "client_secret_post", Secret: "client-secret"},
+	})
+	state, _, err := model.CreateAuthFlow(model.AuthFlowCreate{
+		Purpose: "mcp_oauth", Provider: server.ID, UserId: user.Id, SessionId: identity.SessionID,
+		Payload: payload, ExpiresAt: time.Now().Add(time.Minute),
+	})
+	require.NoError(t, err)
+	view, err := mcp.ConnectionStatus(user.Id, server)
+	require.NoError(t, err)
+	assert.Equal(t, "connected", view.Status)
+	assert.Equal(t, "unknown", view.CheckStatus)
+	assert.Empty(t, view.CheckError)
+	body, err := common.Marshal(view)
+	require.NoError(t, err)
+	assert.NotContains(t, string(body), "scope_upgrade_required")
+	repeated, err := mcp.StartDashboardConnection(t.Context(), server.ID, identity.AuthSessionIdentity)
+	require.NoError(t, err)
+	assert.Empty(t, repeated.URL)
+
+	engine, key := gateway(t, user.Id)
 	up.Expires.Store(3600)
 	up.refreshStarted, up.refreshContinue = make(chan struct{}), make(chan struct{})
 	done := make(chan *httptest.ResponseRecorder, 1)
@@ -853,16 +883,19 @@ func TestMCPLateRefreshCannotReplaceScopeUpgrade(t *testing.T) {
 	case early := <-done:
 		t.Fatalf("request ended before refresh with HTTP %d", early.Code)
 	}
-	_, err := mcp.CompleteConnection(t.Context(), server.ID, upgrade.State, upgrade.Cookie, "code", up.URL, "")
+	_, err = mcp.CompleteConnection(t.Context(), server.ID, state, cookie, "code", up.URL, "")
 	close(up.refreshContinue)
-	late := <-done
+	response := <-done
+	require.ErrorIs(t, err, model.ErrMCPConflict)
+	assert.Equal(t, http.StatusOK, response.Code)
+	_, err = mcp.CompleteConnection(t.Context(), server.ID, state, cookie, "code", up.URL, "")
+	require.Error(t, err)
+	assert.EqualValues(t, 1, up.Exchanges.Load())
+	assert.EqualValues(t, 1, up.Refreshes.Load())
+	require.NoError(t, model.PauseMCPConnection(user.Id, server.ID))
+	resumed, err := mcp.StartConnection(t.Context(), server.ID, identity.AuthSessionIdentity)
 	require.NoError(t, err)
-	assert.Equal(t, http.StatusConflict, late.Code)
-
-	// A repeated challenge for the new scope must not ask for it again.
-	denied := invoke(engine, server.ID, key, "tools/call", "")
-	assert.Contains(t, denied.Body.String(), "MCP_UPSTREAM_FORBIDDEN")
-	up.RejectAccess.Store(false)
+	assert.Empty(t, resumed.URL)
 	assert.Equal(t, http.StatusOK, invoke(engine, server.ID, key, "tools/list", "").Code)
 }
 
@@ -1639,18 +1672,22 @@ func TestMCPLiveDiscovery(t *testing.T) {
 }
 
 // Seed historical encrypted records through the real persistence format.
-func storeOAuthClient(t *testing.T, server *model.MCPServer, client mcp.OAuthClient) {
+func sealMCPFixture(t *testing.T, purpose string, value any) string {
 	t.Helper()
 	key, err := base64.StdEncoding.DecodeString(os.Getenv("MCP_ENCRYPTION_KEY"))
 	require.NoError(t, err)
 	block, err := aes.NewCipher(key)
 	require.NoError(t, err)
-	box, err := cipher.NewGCM(block)
+	box, err := cipher.NewGCMWithRandomNonce(block)
 	require.NoError(t, err)
-	data, err := common.Marshal(client)
+	data, err := common.Marshal(value)
 	require.NoError(t, err)
-	nonce := make([]byte, box.NonceSize())
-	encrypted := base64.RawURLEncoding.EncodeToString(box.Seal(nonce, nonce, data, []byte("client:"+server.ID)))
+	return base64.RawURLEncoding.EncodeToString(box.Seal(nil, nil, data, []byte(purpose)))
+}
+
+func storeOAuthClient(t *testing.T, server *model.MCPServer, client mcp.OAuthClient) {
+	t.Helper()
+	encrypted := sealMCPFixture(t, "client:"+server.ID, client)
 	require.NoError(t, model.DB.Model(server).Update("client_cipher", encrypted).Error)
 }
 
@@ -3529,6 +3566,7 @@ func TestMCPBusinessDenialPreservesGrantDuringCheck(t *testing.T) {
 		challenge string
 	}{
 		{403, ""}, {401, ""}, {401, `Basic realm="maintenance"`}, {401, `Bearer realm="mcp", scope="user"`}, {403, `Bearer error="insufficient_scope"`},
+		{403, `Bearer error="insufficient_scope", scope="files:write"`},
 	} {
 		up.ToolAuthStatus, up.ToolChallenge = tc.status, tc.challenge
 		resp := invoke(engine, s.ID, key, "tools/list", "")
@@ -3538,7 +3576,7 @@ func TestMCPBusinessDenialPreservesGrantDuringCheck(t *testing.T) {
 		after, err := model.GetMCPConnection(user.Id, s.ID)
 		require.NoError(t, err)
 		assert.True(t, after.Enabled)
-		assert.NotEmpty(t, after.CheckError)
+		assert.Equal(t, "access_denied", after.CheckError)
 		assert.Empty(t, after.ChallengeCipher)
 		assert.Equal(t, before.GrantCipher, after.GrantCipher)
 	}
@@ -3662,44 +3700,39 @@ func TestMCPRefreshSurvivesCallerCancellation(t *testing.T) {
 	assert.EqualValues(t, 2, up.Calls.Load(), "the canceled call must never reach the tool")
 }
 
-func TestMCPScopeUpgradePreservesRequestedPermissions(t *testing.T) {
-	user, identity := fixture(t)
-	up := mockUpstream(t)
-	up.AnonymousHandshake, up.ToolAuthStatus = true, http.StatusForbidden
-	challenge := `Bearer error="insufficient_scope", resource_metadata="` + up.URL + `/protected-tools", scope="`
-	server := addServer(t, up.Resource, "auto")
-	_, err := mcp.StartConnection(t.Context(), server.ID, identity.AuthSessionIdentity)
-	require.NoError(t, err)
-	engine, key := gateway(t, user.Id)
-	up.RejectAccess.Store(true)
-	for _, tc := range []struct{ requested, want string }{
-		{"files:read", "files:read"},
-		{"files:write files:write", "files:read files:write"},
-		{"files:read files:list", "files:read files:write files:list"},
+func TestMCPInitialScopeSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name, challenge, want string
+		advertised            []string
+	}{
+		{"challenge wins", `scope="files:read files:list"`, "files:read files:list", []string{"files:read", "admin"}},
+		{"resource fallback", "", "files:read files:list", []string{"files:read", "files:list"}},
+		{"issuer default", "", "", nil},
 	} {
-		up.ToolChallenge = challenge + tc.requested + `"`
-		res := invoke(engine, server.ID, key, "tools/call", "")
-		require.Equal(t, http.StatusForbidden, res.Code)
-		flow := start(t, server, identity, up)
-		u, err := url.Parse(flow.URL)
-		require.NoError(t, err)
-		assert.ElementsMatch(t, strings.Fields(tc.want), strings.Fields(u.Query().Get("scope")))
-		complete(t, server, flow, up)
+		t.Run(tc.name, func(t *testing.T) {
+			user, identity := fixture(t)
+			up := mockUpstream(t)
+			up.ResourceScopes = tc.advertised
+			up.AnonymousHandshake, up.ToolAuthStatus = true, http.StatusUnauthorized
+			up.ToolChallenge = `Bearer resource_metadata="` + up.URL + `/protected-tools"`
+			if tc.challenge != "" {
+				up.ToolChallenge += ", " + tc.challenge
+			}
+			server := addServer(t, up.Resource, "auto")
+			_, err := mcp.StartConnection(t.Context(), server.ID, identity.AuthSessionIdentity)
+			require.NoError(t, err)
+			engine, key := gateway(t, user.Id)
+			res := invoke(engine, server.ID, key, "tools/call", "")
+			require.Contains(t, res.Body.String(), "MCP_AUTHORIZATION_REQUIRED")
+			flow := start(t, server, identity, up)
+			u, err := url.Parse(flow.URL)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want != "", u.Query().Has("scope"))
+			assert.Equal(t, tc.want, u.Query().Get("scope"))
+			complete(t, server, flow, up)
+			assert.Equal(t, http.StatusOK, invoke(engine, server.ID, key, "tools/list", "").Code)
+		})
 	}
-	repeated := invoke(engine, server.ID, key, "tools/call", "")
-	assert.Equal(t, http.StatusForbidden, repeated.Code)
-	assert.Contains(t, repeated.Body.String(), "MCP_UPSTREAM_FORBIDDEN")
-	up.RejectAccess.Store(false)
-	assert.Equal(t, http.StatusOK, invoke(engine, server.ID, key, "tools/list", "").Code)
-	assert.EqualValues(t, 5, up.ToolRequests.Load(), "no automatic tool replay")
-	require.NoError(t, model.DisconnectMCPConnection(user.Id, server.ID))
-	_, err = mcp.StartConnection(t.Context(), server.ID, identity.AuthSessionIdentity)
-	require.NoError(t, err)
-	up.ToolChallenge = challenge + "new:read" + `"`
-	require.Equal(t, http.StatusForbidden, invoke(engine, server.ID, key, "tools/call", "").Code)
-	u, err := url.Parse(start(t, server, identity, up).URL)
-	require.NoError(t, err)
-	assert.Equal(t, "new:read", u.Query().Get("scope"))
 }
 
 func TestMCPGatewayLookupFailures(t *testing.T) {
@@ -3865,116 +3898,56 @@ func TestMCPModernErrorsDoNotStartLegacyOrOAuthDiscovery(t *testing.T) {
 	}
 }
 
-func TestMCPScopeUpgradeRetainsExistingAccessUntilCompletion(t *testing.T) {
+func TestMCPToolScopeDenialKeepsSessionAndHealth(t *testing.T) {
 	user, identity := fixture(t)
 	up := mockUpstream(t)
-	server := addServer(t, up.Resource, "oauth")
-	complete(t, server, start(t, server, identity, up), up)
-	engine, key := gateway(t, user.Id)
-	session := invoke(engine, server.ID, key, "initialize", "").Header().Get("Mcp-Session-Id")
-	require.NotEmpty(t, session)
-	up.AnonymousHandshake, up.ToolAuthStatus = true, 403
-	challenge := `Bearer error="insufficient_scope", resource_metadata="` + up.URL + `/protected-tools", scope=`
-	up.ToolChallenge = challenge + `"read write"`
-	up.RejectAccess.Store(true)
-	res := invoke(engine, server.ID, key, "tools/call", session)
-	require.Equal(t, 403, res.Code)
-	assert.Contains(t, res.Body.String(), "MCP_AUTHORIZATION_REQUIRED")
-	up.RejectAccess.Store(false)
-	view, err := mcp.ConnectionStatus(user.Id, server)
-	require.NoError(t, err)
-	assert.Equal(t, "connected", view.Status)
-	assert.True(t, view.ScopeUpgradeRequired)
-	cancelled := start(t, server, identity, up)
-	assert.Equal(t, 200, invoke(engine, server.ID, key, "tools/list", session).Code)
-	_, err = mcp.CompleteConnection(t.Context(), server.ID, cancelled.State, cancelled.Cookie, "", up.URL, "access_denied")
-	require.Error(t, err)
-	_, err = mcp.CompleteConnection(t.Context(), server.ID, cancelled.State, cancelled.Cookie, "code", up.URL, "")
-	require.Error(t, err)
-	assert.Equal(t, 200, invoke(engine, server.ID, key, "tools/list", session).Code)
-
-	first := start(t, server, identity, up)
-	next := start(t, server, identity, up)
-	// Reordering the same scopes must not supersede the active browser flow.
-	up.ToolChallenge = challenge + `"write read read"`
-	up.RejectAccess.Store(true)
-	res = invoke(engine, server.ID, key, "tools/call", session)
-	require.Equal(t, 403, res.Code)
-	assert.Contains(t, res.Body.String(), "MCP_AUTHORIZATION_REQUIRED")
-	up.RejectAccess.Store(false)
-	_, err = mcp.CompleteConnection(t.Context(), server.ID, first.State, first.Cookie, "code", up.URL, "")
-	require.ErrorIs(t, err, model.ErrMCPConflict)
-	assert.EqualValues(t, 1, up.Exchanges.Load())
-	up.GrantedScope = "write user read"
-	complete(t, server, next, up)
-	view, err = mcp.ConnectionStatus(user.Id, server)
-	require.NoError(t, err)
-	assert.False(t, view.ScopeUpgradeRequired)
-	assert.Equal(t, 404, invoke(engine, server.ID, key, "tools/list", session).Code)
-	assert.Equal(t, 200, invoke(engine, server.ID, key, "tools/list", "").Code)
-}
-
-func TestMCPChallengeUsesGrantedScopesAfterNarrowerToken(t *testing.T) {
-	user, identity := fixture(t)
-	up := mockUpstream(t)
-	up.AnonymousHandshake, up.ToolAuthStatus = true, 403
+	up.AnonymousHandshake, up.ToolAuthStatus = true, http.StatusForbidden
+	up.ToolChallenge = `Bearer error="insufficient_scope", resource_metadata="` + up.URL + `/protected-tools", scope="read write"`
 	server := addServer(t, up.Resource, "auto")
 	_, err := mcp.StartConnection(t.Context(), server.ID, identity.AuthSessionIdentity)
 	require.NoError(t, err)
 	engine, key := gateway(t, user.Id)
-	challenge := `Bearer error="insufficient_scope", resource_metadata="` + up.URL + `/protected-tools", scope=`
-	up.ToolChallenge = challenge + `"read write"`
-	up.RejectAccess.Store(true)
-	require.Contains(t, invoke(engine, server.ID, key, "tools/call", "").Body.String(), "MCP_AUTHORIZATION_REQUIRED")
+	first := invoke(engine, server.ID, key, "tools/call", "")
+	require.Contains(t, first.Body.String(), "MCP_AUTHORIZATION_REQUIRED")
 	up.GrantedScope = "read"
 	complete(t, server, start(t, server, identity, up), up)
-	up.ToolChallenge = challenge + `"read"`
-	assert.Contains(t, invoke(engine, server.ID, key, "tools/call", "").Body.String(), "MCP_UPSTREAM_FORBIDDEN")
-	up.ToolChallenge = challenge + `"write"`
-	assert.Contains(t, invoke(engine, server.ID, key, "tools/call", "").Body.String(), "MCP_AUTHORIZATION_REQUIRED")
-	retry, err := url.Parse(start(t, server, identity, up).URL)
-	require.NoError(t, err)
-	assert.ElementsMatch(t, []string{"read", "write"}, strings.Fields(retry.Query().Get("scope")))
-}
-
-func TestMCPPartialScopeUpgradeKeepsSessionAndAllowsRetry(t *testing.T) {
-	user, identity := fixture(t)
-	model.LOG_DB = model.DB
-	up := mockUpstream(t)
-	server := addServer(t, up.Resource, "oauth")
-	complete(t, server, start(t, server, identity, up), up)
-	engine, key := gateway(t, user.Id)
-	engine.GET("/api/mcp/oauth/callback/:id", controller.MCPOAuthCallback)
+	up.AnonymousHandshake = false
 	session := invoke(engine, server.ID, key, "initialize", "").Header().Get("Mcp-Session-Id")
 	require.NotEmpty(t, session)
-	up.AnonymousHandshake, up.ToolAuthStatus = true, 403
-	up.ToolChallenge = `Bearer error="insufficient_scope", resource_metadata="` + up.URL + `/protected-tools", scope="write"`
+	before, err := model.GetMCPConnection(user.Id, server.ID)
+	require.NoError(t, err)
+	require.NoError(t, model.UpdateMCPConnection(before, map[string]any{"checked_at": 1700000000, "check_duration_ms": 12}))
+
+	up.AnonymousHandshake = true
 	up.RejectAccess.Store(true)
-	require.Contains(t, invoke(engine, server.ID, key, "tools/call", session).Body.String(), "MCP_AUTHORIZATION_REQUIRED")
-	flow := start(t, server, identity, up)
-	up.GrantedScope = "user"
-	for _, result := range []string{"partial", "failed"} {
-		params := url.Values{"state": {flow.State}, "iss": {up.URL}, "code": {"test-code"}}
-		req := httptest.NewRequest(http.MethodGet, "/api/mcp/oauth/callback/"+server.ID+"?"+params.Encode(), nil)
-		req.AddCookie(&http.Cookie{Name: mcp.CookieName(flow.State), Value: flow.Cookie})
-		response := httptest.NewRecorder()
-		engine.ServeHTTP(response, req)
-		require.Equal(t, http.StatusSeeOther, response.Code)
-		assert.Contains(t, response.Header().Get("Location"), "oauth="+result+"&server="+server.ID)
-	}
-	assert.EqualValues(t, 2, up.Exchanges.Load(), "the partial callback cannot be replayed")
+	up.ToolChallenge = `Bearer error="insufficient_scope", scope="write"`
+	calls := up.ToolRequests.Load()
+	denied := invoke(engine, server.ID, key, "tools/call", session)
+	require.Equal(t, http.StatusForbidden, denied.Code)
+	assert.Contains(t, denied.Body.String(), "MCP_UPSTREAM_FORBIDDEN")
+	assert.Empty(t, denied.Header().Get("WWW-Authenticate"))
+	assert.Equal(t, calls+1, up.ToolRequests.Load(), "the gateway must not replay the request")
 	view, err := mcp.ConnectionStatus(user.Id, server)
 	require.NoError(t, err)
 	assert.Equal(t, "connected", view.Status)
-	assert.True(t, view.ScopeUpgradeRequired)
-	up.RejectAccess.Store(false)
-	assert.Equal(t, 200, invoke(engine, server.ID, key, "tools/list", session).Code)
-	up.GrantedScope = "write user"
-	complete(t, server, start(t, server, identity, up), up)
-	view, err = mcp.ConnectionStatus(user.Id, server)
+	assert.Equal(t, "authorized", view.AuthorizationStatus)
+	assert.Equal(t, "ok", view.CheckStatus)
+	assert.EqualValues(t, 1700000000, view.CheckedAt)
+	result, err := mcp.StartConnection(t.Context(), server.ID, identity.AuthSessionIdentity)
 	require.NoError(t, err)
-	assert.False(t, view.ScopeUpgradeRequired)
-	assert.Equal(t, 404, invoke(engine, server.ID, key, "tools/list", session).Code)
+	assert.Empty(t, result.URL)
+	up.RejectAccess.Store(false)
+	assert.Equal(t, http.StatusOK, invoke(engine, server.ID, key, "tools/list", session).Code)
+	assert.EqualValues(t, 1, up.Exchanges.Load())
+	require.NoError(t, model.RemoveMCPConnection(user.Id, server.ID))
+	_, err = mcp.StartConnection(t.Context(), server.ID, identity.AuthSessionIdentity)
+	require.NoError(t, err)
+	up.ToolChallenge = `Bearer error="insufficient_scope", resource_metadata="` + up.URL + `/protected-tools", scope="new:read"`
+	response := invoke(engine, server.ID, key, "tools/call", "")
+	require.Contains(t, response.Body.String(), "MCP_AUTHORIZATION_REQUIRED")
+	u, err := url.Parse(start(t, server, identity, up).URL)
+	require.NoError(t, err)
+	assert.Equal(t, "new:read", u.Query().Get("scope"))
 }
 
 func TestMCPManagementReadOutage(t *testing.T) {

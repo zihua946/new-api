@@ -269,10 +269,6 @@ func MCPOAuthCallback(c *gin.Context) {
 			return
 		}
 	}
-	// Partner callbacks keep their existing success/cancelled/failed contract.
-	if errors.Is(err, mcpsvc.ErrPartialScopeUpgrade) {
-		result = "partial"
-	}
 	c.Redirect(http.StatusSeeOther, base+"/mcp-marketplace?tab=mine&oauth="+result+"&server="+c.Param("id"))
 }
 

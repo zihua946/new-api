@@ -298,7 +298,7 @@ func UpdateMCPConnection(row *MCPUserConnection, updates map[string]any) error {
 
 // A refresh replaces the grant without changing the MCP session revision.
 // Only the rejected grant may be cleared, and never while it is being rotated.
-func RecordMCPAuthorizationChallenge(row *MCPUserConnection, challengeCipher string, upgrade bool, checkDurationMS *int64) error {
+func RecordMCPAuthorizationChallenge(row *MCPUserConnection, challengeCipher string, checkDurationMS *int64) error {
 	now := time.Now().Unix()
 	query := DB.Where("enabled = ?", true)
 	if row.GrantCipher != "" {
@@ -307,34 +307,11 @@ func RecordMCPAuthorizationChallenge(row *MCPUserConnection, challengeCipher str
 	} else {
 		query = query.Where("grant_cipher = ? OR grant_cipher IS NULL", "")
 	}
-	if upgrade {
-		// A new permission is needed for one operation. Keep existing sessions
-		// and the current grant available until the user approves the change.
-		if row.ChallengeCipher == "" {
-			query = query.Where("challenge_cipher = ? OR challenge_cipher IS NULL", "")
-		} else {
-			query = query.Where("challenge_cipher = ?", row.ChallengeCipher)
-		}
-		return updateMCPConnection(query, row, map[string]any{
-			"challenge_cipher": challengeCipher, "checked_at": now, "check_duration_ms": checkDurationMS, "check_error": "authorization",
-		})
-	}
 	return updateMCPConnection(query, row, map[string]any{
 		"enabled": false, "auth_status": "oauth", "challenge_cipher": challengeCipher,
 		"grant_cipher": "", "revision": uuid.NewString(), "refresh_claim": "", "refresh_until": 0,
 		"checked_at": now, "check_duration_ms": checkDurationMS, "check_error": "authorization",
 	})
-}
-
-// A scope upgrade must still refer to the same pending request. Refreshing
-// the old grant is allowed, but a pause, disconnect or newer flow supersedes it.
-func UpdateMCPScopeUpgrade(row *MCPUserConnection, updates map[string]any) error {
-	if row.ChallengeCipher == "" || row.GrantCipher == "" {
-		return ErrMCPConflict
-	}
-	snapshot := *row
-	snapshot.RefreshClaim = "" // The flow owns the challenge, not a concurrent token refresh.
-	return updateMCPConnection(DB.Where("challenge_cipher = ? AND grant_cipher <> ?", row.ChallengeCipher, ""), &snapshot, updates)
 }
 
 // Guard connection and server revisions in the same write, without holding a

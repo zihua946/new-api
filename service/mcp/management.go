@@ -31,29 +31,28 @@ type ServerInput struct {
 }
 
 type ServerView struct {
-	Headers              map[string]string `json:"headers,omitempty"`
-	ID                   string            `json:"id"`
-	Source               string            `json:"source"`
-	Description          string            `json:"description"`
-	AuthorizationStatus  string            `json:"authorization_status"`
-	ScopeUpgradeRequired bool              `json:"scope_upgrade_required,omitempty"`
-	CheckStatus          string            `json:"check_status"`
-	CheckedAt            int64             `json:"checked_at,omitempty"`
-	CheckDurationMS      *int64            `json:"check_duration_ms,omitempty"`
-	CheckError           string            `json:"check_error,omitempty"`
-	HeaderNames          []string          `json:"header_names,omitempty"`
-	Name                 string            `json:"name"`
-	Type                 string            `json:"type"`
-	GatewayURL           string            `json:"gateway_url"`
-	Status               string            `json:"status"`
-	URL                  string            `json:"url,omitempty"`
-	AuthMode             string            `json:"auth_mode,omitempty"`
-	Timeout              int               `json:"timeout,omitempty"`
-	Enabled              bool              `json:"enabled"`
-	Revision             string            `json:"revision,omitempty"`
-	HasHeaders           bool              `json:"has_headers"`
-	HasConnection        bool              `json:"has_connection"`
-	HasClient            bool              `json:"has_client"`
+	Headers             map[string]string `json:"headers,omitempty"`
+	ID                  string            `json:"id"`
+	Source              string            `json:"source"`
+	Description         string            `json:"description"`
+	AuthorizationStatus string            `json:"authorization_status"`
+	CheckStatus         string            `json:"check_status"`
+	CheckedAt           int64             `json:"checked_at,omitempty"`
+	CheckDurationMS     *int64            `json:"check_duration_ms,omitempty"`
+	CheckError          string            `json:"check_error,omitempty"`
+	HeaderNames         []string          `json:"header_names,omitempty"`
+	Name                string            `json:"name"`
+	Type                string            `json:"type"`
+	GatewayURL          string            `json:"gateway_url"`
+	Status              string            `json:"status"`
+	URL                 string            `json:"url,omitempty"`
+	AuthMode            string            `json:"auth_mode,omitempty"`
+	Timeout             int               `json:"timeout,omitempty"`
+	Enabled             bool              `json:"enabled"`
+	Revision            string            `json:"revision,omitempty"`
+	HasHeaders          bool              `json:"has_headers"`
+	HasConnection       bool              `json:"has_connection"`
+	HasClient           bool              `json:"has_client"`
 }
 
 type ServerPage struct {
@@ -127,7 +126,10 @@ func serverView(server *model.MCPServer, row *model.MCPUserConnection, base stri
 	}
 	if row != nil {
 		view.HasConnection = true
-		if row.CheckedAt > 0 && row.ServerRevision == server.Revision {
+		// Older versions recorded a tool's request for more permissions as a
+		// failed health check even when the connection still had a valid grant.
+		obsoleteCheck := row.CheckError == "authorization" && row.GrantCipher != ""
+		if row.CheckedAt > 0 && row.ServerRevision == server.Revision && !obsoleteCheck {
 			view.CheckedAt, view.CheckDurationMS = row.CheckedAt, row.CheckDurationMS
 			view.CheckStatus = "ok"
 			if row.CheckError != "" {
@@ -163,7 +165,6 @@ func serverView(server *model.MCPServer, row *model.MCPUserConnection, base stri
 			view.Status = "paused"
 			if row.Enabled {
 				view.Status = "connected"
-				view.ScopeUpgradeRequired = server.Enabled && row.GrantCipher != "" && row.ChallengeCipher != ""
 			}
 		}
 		if view.AuthorizationStatus == "reauthorize" {

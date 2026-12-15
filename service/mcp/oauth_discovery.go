@@ -14,7 +14,6 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"golang.org/x/sync/singleflight"
-	"gorm.io/gorm"
 )
 
 type OAuthClient struct {
@@ -104,13 +103,7 @@ func bearerParameters(values []string) map[string]string {
 type oauthChallenge struct {
 	Metadata     string
 	Scope        string
-	stepUp       bool
 	invalidToken bool
-	// Only carry previously requested scopes through re-discovery of the same
-	// issuer and resource. The envelope is bound to one connection and revision.
-	PreviousScopes string `json:",omitempty"`
-	Issuer         string `json:",omitempty"`
-	Resource       string `json:",omitempty"`
 }
 
 func authorizationChallenge(status int, headers http.Header) *oauthChallenge {
@@ -127,80 +120,29 @@ func authorizationChallenge(status int, headers http.Header) *oauthChallenge {
 	}
 	params := bearerParameters(values)
 	// An HTTP denial alone is not evidence that a saved OAuth grant was rejected.
-	stepUp := params["error"] == "insufficient_scope"
+	insufficientScope := params["error"] == "insufficient_scope"
 	invalidToken := status == http.StatusUnauthorized && params["error"] == "invalid_token"
 	initial := status == http.StatusUnauthorized && params["error"] == "" && (params["resource_metadata"] != "" || params["scope"] != "")
-	if !stepUp && !invalidToken && !initial {
+	if !insufficientScope && !invalidToken && !initial {
 		return nil
 	}
 	if len(params["resource_metadata"]) > 4096 || len(params["scope"]) > 8192 || strings.ContainsAny(params["scope"], "\r\n\t") {
 		return nil
 	}
-	return &oauthChallenge{Metadata: params["resource_metadata"], Scope: params["scope"], stepUp: stepUp, invalidToken: invalidToken}
+	return &oauthChallenge{Metadata: params["resource_metadata"], Scope: params["scope"], invalidToken: invalidToken}
 }
 
-func scopeUnion(previous, required string) string {
-	seen := make(map[string]bool)
-	var scopes []string
-	for scope := range strings.FieldsSeq(previous + " " + required) {
-		if !seen[scope] {
-			seen[scope] = true
-			scopes = append(scopes, scope)
-		}
-	}
-	slices.Sort(scopes)
-	return strings.Join(scopes, " ")
-}
-
-func (grant *OAuthGrant) coversScopes(required string) bool {
-	return scopeUnion(grant.Scope, required) == scopeUnion(grant.Scope, "")
-}
-
-// A nil result leaves the original access denial and the saved grant intact.
+// An anonymous handshake can succeed before the first protected tool asks
+// for OAuth. Once authorized, only an explicit invalid_token revokes access.
 func recordAuthorizationChallenge(row *model.MCPUserConnection, challenge *oauthChallenge, checkDurationMS *int64) error {
-	upgrade := challenge.stepUp && row.GrantCipher != ""
-	if row.GrantCipher != "" && !upgrade && !challenge.invalidToken {
+	if row.GrantCipher != "" && !challenge.invalidToken {
 		return nil
-	}
-	if upgrade {
-		var grant OAuthGrant
-		if err := open(row.GrantCipher, "grant:"+row.ID, &grant); err != nil {
-			return err
-		}
-		// Keep previously requested scopes in the next request, but only
-		// the issued scope can establish that a permission was granted.
-		previous := scopeUnion(grant.Meta.Scopes, grant.Scope)
-		union := scopeUnion(previous, challenge.Scope)
-		if len(union) > 8192 || grant.coversScopes(challenge.Scope) {
-			return nil
-		}
-		challenge.PreviousScopes = previous
-		challenge.Issuer, challenge.Resource = grant.Meta.Issuer, grant.Meta.Resource
-		// Only read the pending challenge on step-up. A retried tool call must
-		// not replace the encrypted challenge bound to an open browser flow.
-		current, err := model.GetMCPConnection(row.UserID, row.ServerID)
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return DatabaseUnavailable()
-		}
-		if err != nil || current.ID != row.ID || current.Revision != row.Revision || current.GrantCipher != row.GrantCipher {
-			return model.ErrMCPConflict
-		}
-		if current.ChallengeCipher != "" {
-			var pending oauthChallenge
-			if err := open(current.ChallengeCipher, "challenge:"+row.ID, &pending); err != nil {
-				return err
-			}
-			if pending.Metadata == challenge.Metadata && pending.Issuer == challenge.Issuer && pending.Resource == challenge.Resource && scopeUnion(previous, pending.Scope) == union {
-				return fail(http.StatusForbidden, "Authorize this MCP server again.")
-			}
-		}
-		row = current
 	}
 	encrypted, err := seal(challenge, "challenge:"+row.ID)
 	if err != nil {
 		return err
 	}
-	if err = model.RecordMCPAuthorizationChallenge(row, encrypted, upgrade, checkDurationMS); err != nil {
+	if err = model.RecordMCPAuthorizationChallenge(row, encrypted, checkDurationMS); err != nil {
 		return err
 	}
 	return fail(http.StatusForbidden, "Authorize this MCP server again.")
@@ -288,9 +230,6 @@ func discoverOAuth(ctx context.Context, server *model.MCPServer, challenge *oaut
 		}
 	}
 	scopes := params["scope"]
-	if challenge != nil && challenge.Issuer == issuer && challenge.Resource == resource.Resource {
-		scopes = scopeUnion(challenge.PreviousScopes, scopes)
-	}
 	if scopes == "" {
 		scopes = strings.Join(resource.Scopes, " ")
 	}
