@@ -38,6 +38,9 @@ export interface MCPServer {
     | 'authorized'
     | 'reauthorize'
   check_status?: 'unknown' | 'ok' | 'error'
+  checked_at?: number
+  check_error?: string
+  check_duration_ms?: number
   header_names?: string[]
   headers?: Record<string, string>
   enabled: boolean
@@ -86,7 +89,12 @@ export async function mutateServer(
   path: string,
   body: string,
   proof?: string
-): Promise<{ authorization_url?: string; id?: string; ids?: string[] }> {
+): Promise<{
+  checked?: boolean
+  authorization_url?: string
+  id?: string
+  ids?: string[]
+}> {
   const response = await api.request({
     method,
     url: path,

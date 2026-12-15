@@ -142,7 +142,7 @@ function MarketplaceCatalog() {
             result.id ?? (result.ids?.length === 1 ? result.ids[0] : undefined)
         }
         // Show saved membership before starting the next network operation.
-        if (connectID || input.checkID) {
+        if (connectID || (input.checkID && !result.checked)) {
           await queryClient.invalidateQueries({
             queryKey: ['mcp', 'catalog', userID],
           })
@@ -159,7 +159,7 @@ function MarketplaceCatalog() {
           return
         }
         const checkID = connectID ?? input.checkID
-        if (checkID) {
+        if (checkID && !result.checked) {
           await mutateServer(
             'POST',
             `/api/mcp/connections/${checkID}/check`,
@@ -458,6 +458,18 @@ function MarketplaceCatalog() {
         {detailServer && (
           <ConnectionDetails
             server={detailServer}
+            pending={pending}
+            checking={
+              pending &&
+              mutation.variables?.path ===
+                `/api/mcp/connections/${detailServer.id}/check`
+            }
+            onCheck={() =>
+              mutate({
+                method: 'POST',
+                path: `/api/mcp/connections/${detailServer.id}/check`,
+              })
+            }
             onClose={() => setDetails(null)}
           />
         )}

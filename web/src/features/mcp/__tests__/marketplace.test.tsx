@@ -152,6 +152,8 @@ test('a partial OAuth upgrade offers a manual retry without checking or reconnec
     authorization_status: 'authorized',
     has_connection: true,
     scope_upgrade_required: true,
+    check_status: 'error',
+    check_error: 'authorization',
   }
   vi.spyOn(api, 'get').mockResolvedValue({
     data: { success: true, data: { items: [server], total: 1, mine_total: 1 } },
@@ -162,6 +164,7 @@ test('a partial OAuth upgrade offers a manual retry without checking or reconnec
     'Some permissions were not granted. Your existing MCP connection is unchanged.'
   )
   expect(await screen.findByRole('switch')).toBeChecked()
+  expect(screen.getByText('Additional permissions required')).toBeVisible()
   expect(
     screen.getByRole('button', { name: 'Grant more access' })
   ).toBeEnabled()
@@ -244,21 +247,21 @@ test('the market connection dot follows the switch even when a paused grant and 
   const row = await screen.findByRole('article', { name: market.name })
   const toggle = within(row).getByRole('switch')
   expect(toggle).toBeChecked()
-  expect(within(row).getByRole('img', { name: 'Connected' })).toHaveClass(
+  expect(within(row).getByRole('img', { name: 'Healthy' })).toHaveClass(
     'bg-success'
   )
   expect(row).not.toHaveTextContent('Authorized')
 
   await user.click(toggle)
   await waitFor(() => expect(toggle).not.toBeChecked())
-  expect(within(row).getByRole('img', { name: 'Not connected' })).toHaveClass(
+  expect(within(row).getByRole('img', { name: 'Paused' })).toHaveClass(
     'bg-muted-foreground'
   )
   expect(row).not.toHaveTextContent(/Authorized|Not connected/)
   await waitFor(() => expect(toggle).toBeEnabled())
   await user.click(toggle)
   await waitFor(() => expect(toggle).toBeChecked())
-  expect(within(row).getByRole('img', { name: 'Connected' })).toHaveClass(
+  expect(within(row).getByRole('img', { name: 'Healthy' })).toHaveClass(
     'bg-success'
   )
 })
@@ -697,3 +700,128 @@ test('a return address outside the previewed origin cannot be used after confirm
     )
   ).toBeVisible()
 })
+
+test('a check completed during connection skips the second probe', async () => {
+  const user = userEvent.setup()
+  const server = { ...market, has_connection: true }
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { items: [server], total: 1, mine_total: 1 } },
+  })
+  const request = vi.spyOn(api, 'request').mockImplementation(async () => {
+    server.status = 'connected'
+    server.check_status = 'ok'
+    return { data: { success: true, data: { checked: true } } }
+  })
+  await renderMarketplace('mine')
+  await user.click(await screen.findByRole('switch'))
+  await waitFor(() => expect(screen.getByRole('switch')).toBeChecked())
+  expect(request).toHaveBeenCalledTimes(1)
+})
+
+test('a failed health check keeps the switch on and a manual check updates details', async () => {
+  const user = userEvent.setup()
+  let healthy = false
+  vi.spyOn(api, 'get').mockImplementation(async () => {
+    const server = {
+      ...market,
+      has_connection: true,
+      authorization_status: 'authorized',
+      status: 'connected',
+      check_status: healthy ? 'ok' : 'error',
+      check_error: healthy ? undefined : 'unsupported_version',
+      checked_at: 1700000000,
+      check_duration_ms: 128,
+    }
+    return {
+      data: {
+        success: true,
+        data: { items: [server], total: 1, mine_total: 1 },
+      },
+    }
+  })
+  let finish!: () => void
+  const release = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  const request = vi.spyOn(api, 'request').mockImplementation(async () => {
+    await release
+    healthy = true
+    return { data: { success: true, data: null } }
+  })
+  await renderMarketplace('mine')
+  const row = within(await screen.findByRole('article', { name: market.name }))
+  expect(row.getByRole('switch')).toBeChecked()
+  expect(row.getByText('Check failed')).toBeVisible()
+  expect(row.getByRole('img', { name: 'Check failed' })).toHaveClass(
+    'bg-destructive'
+  )
+  await user.click(row.getByRole('button', { name: market.name }))
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(dialog.getByText('Unsupported MCP protocol version.')).toBeVisible()
+  expect(dialog.getByText('Last check time')).toBeVisible()
+  expect(dialog.getByText('128 ms')).toBeVisible()
+  const check = dialog.getByRole('button', { name: 'Check connection' })
+  check.focus()
+  await user.keyboard('{Enter}')
+  expect(
+    await dialog.findByRole('button', { name: 'Checking connection…' })
+  ).toBeDisabled()
+  finish()
+  expect(await dialog.findByText('Healthy')).toBeVisible()
+  expect(
+    dialog.queryByText('Unsupported MCP protocol version.')
+  ).not.toBeInTheDocument()
+  expect(request).toHaveBeenCalledTimes(1)
+  expect(request).toHaveBeenCalledWith(
+    expect.objectContaining({
+      method: 'POST',
+      url: '/api/mcp/connections/market/check',
+    })
+  )
+  await user.keyboard('{Escape}')
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  )
+  expect(row.getByRole('img', { name: 'Healthy' })).toHaveClass('bg-success')
+})
+
+test.each([
+  ['connected', 'error', 'timeout', 'Check timed out', 'bg-warning'],
+  ['connected', 'unknown', '', 'Not checked', 'bg-muted-foreground'],
+  ['reauthorize', 'ok', '', 'Authorization required again', 'bg-warning'],
+  ['unavailable', 'ok', '', 'Service unavailable', 'bg-muted-foreground'],
+])(
+  'health indicator prioritizes %s over a previous %s check',
+  async (status, check_status, check_error, label, color) => {
+    const server = {
+      ...market,
+      has_connection: true,
+      status,
+      check_status,
+      check_error,
+    }
+    vi.spyOn(api, 'get').mockResolvedValue({
+      data: {
+        success: true,
+        data: { items: [server], total: 1, mine_total: 1 },
+      },
+    })
+    await renderMarketplace('mine')
+    expect(await screen.findByRole('img', { name: label })).toHaveClass(color)
+    expect(screen.getByText(label)).toBeVisible()
+    await userEvent
+      .setup()
+      .click(screen.getByRole('button', { name: market.name }))
+    const dialog = within(await screen.findByRole('dialog'))
+    if (status === 'connected') {
+      expect(
+        dialog.getByRole('button', { name: 'Check connection' })
+      ).toBeEnabled()
+    } else {
+      expect(
+        dialog.queryByRole('button', { name: 'Check connection' })
+      ).not.toBeInTheDocument()
+      expect(dialog.queryByText('Healthy')).not.toBeInTheDocument()
+    }
+  }
+)

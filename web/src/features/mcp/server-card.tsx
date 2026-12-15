@@ -19,11 +19,13 @@ For commercial licensing, please contact support@quantumnous.com
 import { Check, Pencil, Plus, Plug, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { dotColorMap, StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
 import type { MCPServer } from './api'
 import { MCPConnectionControls } from './connection-controls'
+import { useConnectionHealth } from './use-connection-health'
 
 interface ServerCardProps {
   server: MCPServer
@@ -40,7 +42,7 @@ interface ServerCardProps {
 export function ServerCard(props: ServerCardProps) {
   const { t } = useTranslation()
   const personal = props.server.source === 'personal'
-  const connected = props.server.status === 'connected'
+  const health = useConnectionHealth(props.server)
   const hoverAction =
     'opacity-100 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100'
   return (
@@ -53,10 +55,12 @@ export function ServerCard(props: ServerCardProps) {
         {!props.market && (
           <span
             role='img'
-            aria-label={connected ? t('Connected') : t('Not connected')}
+            aria-label={health.label}
             className={cn(
               'border-background absolute -top-1 -right-1 size-3 rounded-full border-2',
-              connected ? 'bg-success' : 'bg-muted-foreground'
+              health.variant === 'neutral'
+                ? 'bg-muted-foreground'
+                : dotColorMap[health.variant]
             )}
           />
         )}
@@ -69,6 +73,19 @@ export function ServerCard(props: ServerCardProps) {
         >
           {props.server.name}
         </Button>
+        {!props.market && (
+          <div className='mt-1 flex'>
+            <StatusBadge
+              variant={health.variant}
+              icon={health.icon}
+              type='text'
+              className='text-xs leading-normal break-words whitespace-normal'
+              copyable={false}
+            >
+              <span className='text-foreground'>{health.label}</span>
+            </StatusBadge>
+          </div>
+        )}
         {props.server.description && (
           <p className='text-muted-foreground mt-1 line-clamp-2 text-sm break-words'>
             {props.server.description}

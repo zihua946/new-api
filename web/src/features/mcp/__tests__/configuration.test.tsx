@@ -554,7 +554,7 @@ test('editing waits for fresh backend configuration before showing a cached serv
   client.clear()
 })
 
-test('connection details keep only the gateway copy action and omit connection actions', async () => {
+test('read-only details allow copying the gateway URL and omit connection actions', async () => {
   const user = userEvent.setup()
   const clipboard = vi.spyOn(navigator.clipboard, 'writeText')
   render(
@@ -615,7 +615,9 @@ test.each([
         onClose={vi.fn()}
       />
     )
-    expect(screen.getByText(expected, { exact: true })).toBeVisible()
+    expect(
+      screen.getByRole('definition', { name: 'Connection status' })
+    ).toHaveTextContent(expected)
   }
 )
 
