@@ -3988,6 +3988,7 @@
     "MCP configuration changed. Reload and try again.": "La configuration MCP a changé. Actualisez et réessayez.",
     "MCP connection change": "Modification de la connexion MCP",
     "MCP connection check failed.": "Le test de connexion MCP a échoué.",
+    "MCP connection is paused.": "La connexion MCP est en pause.",
     "MCP description must not exceed 500 characters.": "La description MCP ne doit pas dépasser 500 caractères.",
     "MCP endpoints must use HTTPS.": "Les adresses MCP doivent utiliser HTTPS.",
     "MCP gateway is not enabled": "Passerelle MCP désactivée",

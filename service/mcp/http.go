@@ -147,7 +147,7 @@ func requestJSON(ctx context.Context, method, target string, body io.Reader, hea
 			}
 			if common.Unmarshal(data, &body) == nil {
 				switch body.Error {
-				case "invalid_client", "invalid_grant", "invalid_scope", "invalid_request":
+				case "invalid_client", "invalid_grant":
 					failure.oauthError = body.Error
 				}
 			}

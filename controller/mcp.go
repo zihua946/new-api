@@ -31,6 +31,9 @@ func mcpError(c *gin.Context, err error) {
 		if status < 400 || status > 599 {
 			status = 502
 		}
+	case errors.Is(err, service.ErrLoginSessionRevoked), errors.Is(err, service.ErrLoginSessionInvalid):
+		c.AbortWithStatus(http.StatusUnauthorized)
+		return
 	case errors.Is(err, model.ErrMCPConflict):
 		status, message = 409, err.Error()
 	case errors.Is(err, gorm.ErrRecordNotFound):
@@ -177,17 +180,22 @@ func MCPConnect(c *gin.Context) {
 		c.AbortWithStatus(http.StatusUnauthorized)
 		return
 	}
-	if _, _, err := service.ValidateLoginSession(identity); err != nil {
-		c.AbortWithStatus(http.StatusUnauthorized)
-		return
-	}
-	_, err := model.GetMCPServerForUser(c.Param("id"), identity.UserID)
-	if err != nil {
-		mcpLookupError(c, err)
-		return
-	}
+	var err error
 	defer func() { mcpAudit(c, c.GetInt("id"), "mcp.connection.change", err == nil) }()
-	if strings.HasSuffix(c.FullPath(), "/reset") {
+	reset := strings.HasSuffix(c.FullPath(), "/reset")
+	// Connect validates the session and server in the service. A direct
+	// mutation (including the disconnect before reset) needs its own check.
+	if reset || c.Request.Method != http.MethodPost {
+		if _, _, err = service.ValidateLoginSession(identity); err != nil {
+			c.AbortWithStatus(http.StatusUnauthorized)
+			return
+		}
+		if _, err = model.GetMCPServerForUser(c.Param("id"), identity.UserID); err != nil {
+			mcpLookupError(c, err)
+			return
+		}
+	}
+	if reset {
 		if err = model.DisconnectMCPConnection(identity.UserID, c.Param("id")); err != nil {
 			mcpError(c, err)
 			return

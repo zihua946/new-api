@@ -182,6 +182,14 @@ known-engine 的取钥缓存不会延长网关授权。工具网关逐请求校�
 
 ### 首次授权与工具权限
 
+工具网关的以下三种情况都返回 HTTP 403。调用方应读取 JSON-RPC 的 `error.data.code`。控制台手动检查在发起上游请求前发现暂停或未授权时返回 HTTP 409，使用相同的业务错误码。
+
+| 错误码 | 处理方式 |
+| --- | --- |
+| `MCP_CONNECTION_PAUSED` | 提示用户重新开启连接。保留已有授权，暂停期间不刷新令牌或调用上游。 |
+| `MCP_AUTHORIZATION_REQUIRED` | 尚未连接、授权待完成或原授权已失效。引导用户连接并授权。 |
+| `MCP_UPSTREAM_FORBIDDEN` | 上游拒绝当前操作。保留有效授权，检查工具权限或上游配置。 |
+
 new-api 在首次 OAuth 授权时优先申请上游 `WWW-Authenticate` 指定的 `scope`。若上游未指定，则采用受保护资源元数据中的 `scopes_supported`。两者均未提供时，授权请求省略 `scope`。授权服务器可能只批准部分权限，最终可用的工具由上游决定。
 
 - 如果服务允许匿名握手，直到调用工具或检查连接时才要求 OAuth，网关会保存首次授权所需的信息，返回 403 和 `MCP_AUTHORIZATION_REQUIRED`。用户可通过原有连接入口授权。

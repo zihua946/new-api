@@ -16,7 +16,6 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
-	"gorm.io/gorm"
 )
 
 const modernProtocolVersion = "2026-07-28"
@@ -53,45 +52,33 @@ func CheckConnection(ctx context.Context, serverID string, identity model.AuthSe
 	if _, _, err := service.ValidateLoginSession(identity); err != nil {
 		return err
 	}
-	server, row, err := model.GetMCPGatewayConnection(ctx, identity.UserID, serverID)
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return DatabaseUnavailable()
-	}
-	if err != nil || !server.Enabled {
-		return fail(404, "MCP server is unavailable.")
-	}
-	if row.ServerRevision != server.Revision {
-		return fail(409, "Authorize this MCP server again.")
-	}
-	// Pausing preserves the grant. Reject before refresh or failure cleanup can
-	// mistake this local access restriction for an upstream credential rejection.
-	if !row.Enabled {
-		return fail(http.StatusConflict, "MCP connection check failed.")
-	}
-	accessToken, _, err := connectionToken(ctx, row)
+	server, row, err := activeConnection(ctx, identity.UserID, serverID, "", nil)
 	if err != nil {
 		return err
 	}
-	// Token refresh can outlive a logout, reset, removal or configuration edit.
-	if err = service.ValidateStepUpIdentity(identity); err != nil {
+	accessToken, refreshed, err := connectionToken(ctx, row)
+	if err != nil {
 		return err
 	}
-	currentServer, current, readErr := model.GetMCPGatewayConnection(ctx, identity.UserID, server.ID)
-	if readErr != nil && !errors.Is(readErr, gorm.ErrRecordNotFound) {
-		return DatabaseUnavailable()
-	}
-	if readErr != nil || !currentServer.Enabled || currentServer.Revision != server.Revision || !current.Enabled || current.ID != row.ID || current.Revision != row.Revision || current.GrantCipher != row.GrantCipher {
-		return model.ErrMCPConflict
+	// Only a refresh can block on the issuer or another replica before probing.
+	if refreshed {
+		if err = service.ValidateStepUpIdentity(identity); err != nil {
+			return err
+		}
+		server, _, err = revalidateConnection(ctx, row, true)
+		if err != nil {
+			return err
+		}
 	}
 	start := time.Now()
-	probeCtx, cancel := context.WithTimeout(ctx, time.Duration(currentServer.Timeout)*time.Second)
+	probeCtx, cancel := context.WithTimeout(ctx, time.Duration(server.Timeout)*time.Second)
 	defer cancel()
 	var probe protocolProbe
 	defer probe.close(ctx)
-	if _, err = probe.negotiate(probeCtx, currentServer, accessToken); err == nil {
+	if _, err = probe.negotiate(probeCtx, server, accessToken); err == nil {
 		err = probe.check(probeCtx)
 	}
-	return recordCheck(ctx, identity, currentServer, row, start, err)
+	return recordCheck(ctx, identity, server, row, start, err)
 }
 
 // A probe owns a single negotiation. Only legacy servers allocate a session.

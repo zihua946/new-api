@@ -107,17 +107,9 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc, streams *s
 		}
 		c.Request.Body = io.NopCloser(bytes.NewReader(body))
 	}
-	server, row, err := model.GetMCPGatewayConnection(c.Request.Context(), user.Id, id)
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		GatewayError(c, DatabaseUnavailable())
-		return
-	}
-	if err != nil || !server.Enabled || requestPath != "/mcp"+server.GatewayPath+"/"+server.ID {
-		GatewayError(c, fail(404, "MCP server is unavailable."))
-		return
-	}
-	if !row.Enabled || row.ServerRevision != server.Revision {
-		GatewayError(c, fail(403, "Authorize this MCP server in the marketplace first."))
+	server, row, err := activeConnection(c.Request.Context(), user.Id, id, requestPath, nil)
+	if err != nil {
+		GatewayError(c, err)
 		return
 	}
 	if c.Request.Method == http.MethodPost && c.Request.ContentLength == 0 {
@@ -300,6 +292,55 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc, streams *s
 		}
 	}()
 	proxy.ServeHTTP(c.Writer, c.Request.WithContext(ctx))
+}
+
+// The gateway requires the entire public path. A dashboard check addresses
+// the server by ID and reports a connection state conflict instead of a 403.
+func activeConnection(ctx context.Context, userID int, serverID, gatewayPath string, previous *model.MCPUserConnection) (*model.MCPServer, *model.MCPUserConnection, error) {
+	server, row, err := model.GetMCPGatewayConnection(ctx, userID, serverID)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil, DatabaseUnavailable()
+	}
+	if err != nil || !server.Enabled || gatewayPath != "" && gatewayPath != "/mcp"+server.GatewayPath+"/"+server.ID {
+		if previous != nil {
+			return nil, nil, fail(http.StatusForbidden, "MCP server is unavailable.")
+		}
+		return nil, nil, fail(http.StatusNotFound, "MCP server is unavailable.")
+	}
+	denied := http.StatusForbidden
+	if gatewayPath == "" && previous == nil {
+		denied = http.StatusConflict
+	}
+	// The token path decrypts live grants once and handles expiry and refresh.
+	if !row.Enabled || row.ServerRevision != server.Revision || row.GrantCipher == "" {
+		switch connectionAuthorization(server, row) {
+		case "authorized", "not_required":
+			if !row.Enabled {
+				return nil, nil, fail(denied, "MCP connection is paused.")
+			}
+		case "reauthorize":
+			return nil, nil, fail(denied, "Authorize this MCP server again.")
+		default:
+			return nil, nil, fail(denied, "Authorize this MCP server in the marketplace first.")
+		}
+	}
+	if previous != nil && (row.ID != previous.ID || row.Revision != previous.Revision || server.Revision != previous.ServerRevision) {
+		return nil, nil, fail(http.StatusForbidden, model.ErrMCPConflict.Error())
+	}
+	return server, row, nil
+}
+
+// A refresh can rotate credentials without changing the connection revision.
+// Only callers about to send a particular token need an exact grant match.
+func revalidateConnection(ctx context.Context, row *model.MCPUserConnection, matchGrant bool) (*model.MCPServer, *model.MCPUserConnection, error) {
+	server, current, err := activeConnection(ctx, row.UserID, row.ServerID, "", row)
+	if err != nil {
+		return nil, nil, err
+	}
+	if current.GrantCipher != row.GrantCipher && (matchGrant || current.GrantCipher == "") {
+		return nil, nil, model.ErrMCPConflict
+	}
+	return server, current, nil
 }
 
 func gatewayPrincipal(ctx context.Context, clientIP, key string) (*model.User, *model.Token, error) {

@@ -26,13 +26,25 @@ const (
 	oauthRefreshWindow = 30 * time.Second
 )
 
+// Keep the original JSON keys so pending callbacks and saved grants survive
+// upgrades. Discovery and scope selection finish before the browser redirect.
+type tokenTarget struct {
+	Token    string `json:"token_endpoint"`
+	Resource string
+}
+
+type callbackMetadata struct {
+	tokenTarget
+	Issuer         string `json:"issuer"`
+	ResponseIssuer bool   `json:"authorization_response_iss_parameter_supported"`
+}
+
 type OAuthGrant struct {
 	AccessToken  string      `json:"access_token"`
 	RefreshToken string      `json:"refresh_token"`
 	ExpiresAt    int64       `json:"expires_at"`
 	RefreshAt    int64       `json:"refresh_at,omitempty"`
-	Scope        string      `json:"scope"`
-	Meta         discovery   `json:"metadata"`
+	Meta         tokenTarget `json:"metadata"`
 	Client       OAuthClient `json:"client"`
 }
 
@@ -70,8 +82,8 @@ type oauthFlow struct {
 	Integration        *IntegrationRequest
 	ConnectionRevision string
 	ServerRevision     string
-	Authorization      model.AuthFlowAuthorization
-	Meta               discovery
+	Authorization      model.AuthSessionIdentity
+	Meta               callbackMetadata
 	Client             OAuthClient
 	Verifier           string
 	CookieHash         string
@@ -89,10 +101,48 @@ func CookieName(state string) string {
 	return "mcp_oauth_" + base64.RawURLEncoding.EncodeToString(digest[:12])
 }
 
+// A disabled membership may be paused, awaiting consent, or disconnected.
+// Inspect credentials without refreshing them, even for a paused connection.
+func connectionAuthorization(server *model.MCPServer, row *model.MCPUserConnection) string {
+	if row.ServerRevision != server.Revision {
+		if row.Enabled || row.AuthStatus != "" || row.GrantCipher != "" {
+			return "reauthorize"
+		}
+		return "unauthorized"
+	}
+	if row.GrantCipher != "" {
+		var grant OAuthGrant
+		if open(row.GrantCipher, "grant:"+row.ID, &grant) != nil || grant.state(time.Now()) == grantReauthorizationRequired {
+			return "reauthorize"
+		}
+		return "authorized"
+	}
+	if row.AuthStatus == "reauthorize" {
+		return "reauthorize"
+	}
+	// Legacy active connections without OAuth may lack an explicit auth status.
+	if server.AuthMode != "oauth" && (row.AuthStatus == "none" || row.AuthStatus == "" && row.Enabled) {
+		return "not_required"
+	}
+	return "unauthorized"
+}
+
 // A pending OAuth login has no usable grant. A paused connection may still
 // hold credentials, and a revoked grant must go through discovery again.
 func awaitingOAuthGrant(row *model.MCPUserConnection) bool {
 	return !row.Enabled && row.AuthStatus == "oauth" && row.GrantCipher == ""
+}
+
+// Discovery, registration and token exchange can outlast either the browser
+// session or the delegated application's consent.
+func validateConnectionOwner(identity model.AuthSessionIdentity, integration *IntegrationRequest) error {
+	if err := service.ValidateStepUpIdentity(identity); err != nil {
+		return err
+	}
+	if integration != nil {
+		return integration.validateConsent()
+	}
+	return nil
 }
 
 func StartConnection(ctx context.Context, serverID string, identity model.AuthSessionIdentity) (*ConnectResult, error) {
@@ -112,42 +162,34 @@ func startConnection(ctx context.Context, serverID string, identity model.AuthSe
 	if _, err := encryption(); err != nil {
 		return nil, err
 	}
-	server, err := model.GetMCPServerForUser(serverID, identity.UserID)
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, DatabaseUnavailable()
+	var expectedRevision string
+	if integration != nil {
+		if integration.Identity.UserID != identity.UserID || integration.Revision == "" {
+			return nil, model.ErrMCPConflict
+		}
+		expectedRevision = integration.Revision
 	}
-	if err != nil || !server.Enabled {
+	server, membership, err := model.EnsureMCPConnection(identity.UserID, serverID, expectedRevision)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, fail(404, "MCP server is unavailable.")
 	}
-	if integration != nil && (integration.Identity.UserID != identity.UserID || integration.Revision != server.Revision) {
-		return nil, model.ErrMCPConflict
-	}
-	membership, err := model.AddMCPConnection(identity.UserID, serverID)
-	if err != nil {
+	if errors.Is(err, model.ErrMCPConflict) {
 		return nil, err
 	}
-	// A saved grant takes precedence over any pending permission request
-	// left by older versions. Repeated connects retain active MCP sessions.
-	if membership.ServerRevision == server.Revision {
-		reuse := membership.Enabled && server.AuthMode != "oauth" && membership.GrantCipher == ""
-		if membership.GrantCipher != "" {
-			var grant OAuthGrant
-			reuse = open(membership.GrantCipher, "grant:"+membership.ID, &grant) == nil && grant.state(time.Now()) != grantReauthorizationRequired
+	if err != nil {
+		return nil, DatabaseUnavailable()
+	}
+	// Repeated connects retain active MCP sessions. A paused auto-detected
+	// service without a grant still needs discovery before it can be enabled.
+	auth := connectionAuthorization(server, membership)
+	if auth == "authorized" || auth == "not_required" && membership.Enabled {
+		if err = validateConnectionOwner(identity, integration); err != nil {
+			return nil, err
 		}
-		if reuse {
-			if err = service.ValidateStepUpIdentity(identity); err != nil {
-				return nil, err
-			}
-			if integration != nil {
-				if err = integration.validateConsent(); err != nil {
-					return nil, err
-				}
-			}
-			if !membership.Enabled {
-				err = model.UpdateMCPConnection(membership, map[string]any{"enabled": true, "revision": uuid.NewString()})
-			}
-			return &ConnectResult{}, err
+		if !membership.Enabled {
+			err = model.UpdateMCPConnection(membership, map[string]any{"enabled": true, "revision": uuid.NewString()})
 		}
+		return &ConnectResult{}, err
 	}
 	// Only a connection awaiting authorization can supply a tool challenge.
 	// Ignore stale challenges after revocation or a configuration change.
@@ -191,25 +233,21 @@ func startConnection(ctx context.Context, serverID string, identity model.AuthSe
 			return nil, err
 		}
 	}
-	if err = service.ValidateStepUpIdentity(identity); err != nil {
+	if err = validateConnectionOwner(identity, integration); err != nil {
 		return nil, err
 	}
-	// Discovery and dynamic registration may outlast an application or key revocation.
-	if integration != nil {
-		if err = integration.validateConsent(); err != nil {
-			return nil, err
+	// UpdateMCPConnection checks the original revisions in the write. Only a
+	// client rotation changes them as part of this operation.
+	row := membership
+	if server.Revision != previousServerRevision {
+		row, err = model.GetMCPConnection(identity.UserID, server.ID)
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, DatabaseUnavailable()
+		}
+		if err != nil || row.ID != membership.ID {
+			return nil, model.ErrMCPConflict
 		}
 	}
-	// Discovery may rotate the registered client and invalidate previous grants.
-	// Reject attempts superseded by another connection change.
-	current, loadErr := model.GetMCPConnection(identity.UserID, server.ID)
-	if loadErr != nil && !errors.Is(loadErr, gorm.ErrRecordNotFound) {
-		return nil, DatabaseUnavailable()
-	}
-	if loadErr != nil || current.ID != membership.ID || server.Revision == previousServerRevision && current.Revision != membership.Revision {
-		return nil, model.ErrMCPConflict
-	}
-	row := current
 	row.ServerRevision = server.Revision
 	revision := uuid.NewString()
 	authStatus := "none"
@@ -243,7 +281,14 @@ func startConnection(ctx context.Context, serverID string, identity model.AuthSe
 	}
 	cookie := base64.RawURLEncoding.EncodeToString(cookieBytes)
 	hash := sha256.Sum256([]byte(cookie))
-	flow := oauthFlow{Integration: integration, ConnectionRevision: row.Revision, ServerRevision: row.ServerRevision, Authorization: model.AuthFlowAuthorization{AuthSessionIdentity: identity}, Meta: *meta, Client: *client, Verifier: verifier, CookieHash: base64.RawURLEncoding.EncodeToString(hash[:])}
+	flow := oauthFlow{
+		Integration: integration, ConnectionRevision: row.Revision, ServerRevision: row.ServerRevision,
+		Authorization: identity, Client: *client, Verifier: verifier, CookieHash: base64.RawURLEncoding.EncodeToString(hash[:]),
+		Meta: callbackMetadata{
+			tokenTarget: tokenTarget{Token: meta.Token, Resource: meta.Resource},
+			Issuer:      meta.Issuer, ResponseIssuer: meta.ResponseIssuer,
+		},
+	}
 	payload, err := seal(flow, "flow:"+server.ID)
 	if err != nil {
 		return nil, err
@@ -288,7 +333,7 @@ func CompleteConnection(ctx context.Context, serverID, state, cookie, code, issu
 	result.UserID = stored.UserId
 	// Consume before any network request. Failure never makes a code reusable.
 	_, err = model.ConsumeAuthFlowWithAction(state, match, func(tx *gorm.DB, _ *model.AuthFlow) error {
-		return model.ValidateAuthSessionWithTx(tx, flow.Authorization.AuthSessionIdentity)
+		return model.ValidateAuthSessionWithTx(tx, flow.Authorization)
 	})
 	if err != nil {
 		return result, fail(400, "MCP authorization expired or could not be verified.")
@@ -308,24 +353,21 @@ func CompleteConnection(ctx context.Context, serverID, state, cookie, code, issu
 	if oauthError != "" || code == "" {
 		return result, fail(400, "MCP authorization was not completed.")
 	}
-	server, err := model.GetMCPServerForUser(serverID, stored.UserId)
-	if err != nil || !server.Enabled || server.Revision != flow.ServerRevision {
-		return result, model.ErrMCPConflict
+	// Old browser flows can share the revision of a now-active grant. Only
+	// a pending initial authorization may exchange a code.
+	server, current, err := model.GetMCPGatewayConnection(ctx, stored.UserId, serverID)
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return result, DatabaseUnavailable()
 	}
-	current, err := model.GetMCPConnection(stored.UserId, serverID)
-	if err != nil || current.Revision != flow.ConnectionRevision {
-		return result, model.ErrMCPConflict
-	}
-	// Only a pending initial authorization may exchange a code. Old browser
-	// flows bound to an already authorized connection share its revision.
-	if !awaitingOAuthGrant(current) {
+	if err != nil || !server.Enabled || server.Revision != flow.ServerRevision || current.ServerRevision != server.Revision ||
+		current.Revision != flow.ConnectionRevision || !awaitingOAuthGrant(current) {
 		return result, model.ErrMCPConflict
 	}
 	callback, err := CallbackURL(serverID)
 	if err != nil {
 		return result, err
 	}
-	grant := OAuthGrant{Client: flow.Client, Meta: flow.Meta}
+	grant := OAuthGrant{Client: flow.Client, Meta: flow.Meta.tokenTarget}
 	err = exchangeToken(ctx, &grant, url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {callback}, "code_verifier": {flow.Verifier}})
 	if err != nil {
 		if _, repairErr := invalidateRejectedOAuthClient(ctx, server.ID, server.Revision, flow.Client, err); repairErr != nil {
@@ -333,13 +375,8 @@ func CompleteConnection(ctx context.Context, serverID, state, cookie, code, issu
 		}
 		return result, err
 	}
-	if err = service.ValidateStepUpIdentity(flow.Authorization.AuthSessionIdentity); err != nil {
+	if err = validateConnectionOwner(flow.Authorization, result.Integration); err != nil {
 		return result, err
-	}
-	if result.Integration != nil {
-		if err = result.Integration.validateConsent(); err != nil {
-			return result, err
-		}
 	}
 	encrypted, err := seal(grant, "grant:"+current.ID)
 	if err != nil {
@@ -365,11 +402,10 @@ func exchangeToken(ctx context.Context, grant *OAuthGrant, values url.Values) er
 		return fail(422, "Unsupported MCP OAuth client authentication method.")
 	}
 	var token struct {
-		AccessToken  string  `json:"access_token"`
-		RefreshToken string  `json:"refresh_token"`
-		TokenType    string  `json:"token_type"`
-		ExpiresIn    *int64  `json:"expires_in"`
-		Scope        *string `json:"scope"`
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		TokenType    string `json:"token_type"`
+		ExpiresIn    *int64 `json:"expires_in"`
 	}
 	if err := requestJSON(ctx, http.MethodPost, grant.Meta.Token, strings.NewReader(values.Encode()), headers, &token); err != nil {
 		return err
@@ -384,13 +420,6 @@ func exchangeToken(ctx context.Context, grant *OAuthGrant, values url.Values) er
 	}
 	if token.RefreshToken != "" {
 		grant.RefreshToken = token.RefreshToken
-	}
-	if token.Scope != nil {
-		grant.Scope = *token.Scope
-	} else if values.Get("grant_type") == "authorization_code" {
-		// Omission means the requested scope was granted. A refresh without
-		// scope retains the permissions of the previous access token.
-		grant.Scope = grant.Meta.Scopes
 	}
 	return nil
 }
@@ -442,18 +471,6 @@ func connectionToken(ctx context.Context, row *model.MCPUserConnection) (string,
 	}
 }
 
-func activeRefreshConnection(ctx context.Context, row *model.MCPUserConnection) (*model.MCPUserConnection, error) {
-	server, current, err := model.GetMCPGatewayConnection(ctx, row.UserID, row.ServerID)
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, DatabaseUnavailable()
-	}
-	if err != nil || !server.Enabled || server.Revision != row.ServerRevision || !current.Enabled || current.GrantCipher == "" ||
-		current.ID != row.ID || current.Revision != row.Revision || current.ServerRevision != server.Revision {
-		return nil, fail(403, "Authorize this MCP server again.")
-	}
-	return current, nil
-}
-
 // The peer owns the rotating refresh token. Wait only for its committed result,
 // never exchange the same token here or replay an upstream tool request.
 func waitForRefresh(ctx context.Context, row *model.MCPUserConnection) (refreshedToken, error) {
@@ -466,7 +483,7 @@ func waitForRefresh(ctx context.Context, row *model.MCPUserConnection) (refreshe
 			return refreshedToken{}, pending
 		case <-time.After(delay):
 		}
-		current, err := activeRefreshConnection(ctx, row)
+		_, current, err := revalidateConnection(ctx, row, false)
 		if ctx.Err() != nil {
 			return refreshedToken{}, pending
 		}
@@ -496,7 +513,7 @@ func refreshGrant(row model.MCPUserConnection) (any, error) {
 	// finish before the 45s cross-instance claim expires.
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
-	current, err := activeRefreshConnection(ctx, &row)
+	_, current, err := revalidateConnection(ctx, &row, false)
 	if err != nil {
 		return nil, err
 	}
@@ -537,8 +554,8 @@ func refreshGrant(row model.MCPUserConnection) (any, error) {
 		if rejected {
 			return nil, fail(403, "Authorize this MCP server again.")
 		}
-		if failure != nil && (failure.Status == 400 || failure.Status == 401) {
-			return nil, &Failure{Status: 502, Message: "MCP authorization request was rejected.", oauthError: failure.oauthError}
+		if failure != nil && (failure.Status == 400 || failure.Status == 401 || failure.Status == 403) {
+			return nil, fail(http.StatusBadGateway, "MCP authorization request was rejected.")
 		}
 		transient := &Failure{Status: 503, Message: "MCP upstream request failed."}
 		if failure != nil {

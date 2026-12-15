@@ -930,6 +930,7 @@ func TestMCPRefreshRotationSurvivesPause(t *testing.T) {
 			assert.NotEqual(t, http.StatusOK, response.Code, "pausing invalidates the in-flight gateway request")
 			assert.Zero(t, up.Calls.Load(), "a completed refresh must not restore access for an older connection revision")
 			if !resumeEarly {
+				assert.Contains(t, response.Body.String(), "MCP_CONNECTION_PAUSED")
 				assert.Equal(t, http.StatusForbidden, invoke(engine, server.ID, key, "tools/list", "").Code)
 			}
 			// The first refresh returned another short-lived access token. Resuming
@@ -1304,6 +1305,7 @@ func TestMCPRefreshRejectionRevokesGrantButTransientFailureAllowsRetry(t *testin
 		{400, "invalid_request", 502},
 		{400, "invalid_scope", 502},
 		{401, "", 502},
+		{403, "access_denied", 502},
 		{429, "invalid_grant", 503},
 		{503, "invalid_grant", 503},
 	} {
@@ -1318,6 +1320,9 @@ func TestMCPRefreshRejectionRevokesGrantButTransientFailureAllowsRetry(t *testin
 			up.TokenFailure.Store(int32(tc.status))
 			response := invoke(engine, server.ID, key, "tools/call", "")
 			assert.Equal(t, tc.want, response.Code)
+			if tc.want == 502 {
+				assert.Contains(t, response.Body.String(), "MCP_UPSTREAM_FORBIDDEN")
+			}
 			if tc.status == 429 {
 				assert.Equal(t, "23", response.Header().Get("Retry-After"))
 			}
@@ -1326,6 +1331,7 @@ func TestMCPRefreshRejectionRevokesGrantButTransientFailureAllowsRetry(t *testin
 			require.NoError(t, err)
 			assert.Empty(t, row.RefreshClaim)
 			if tc.want == 403 {
+				assert.Contains(t, response.Body.String(), "MCP_AUTHORIZATION_REQUIRED")
 				assert.False(t, row.Enabled)
 				assert.Empty(t, row.GrantCipher)
 				view, err := mcp.ConnectionStatus(user.Id, server)
@@ -2516,6 +2522,62 @@ func TestMCPReconnectDoesNotUndoPauseAfterConfigurationChanged(t *testing.T) {
 	assert.Equal(t, "unknown", page.Items[0].CheckStatus)
 }
 
+func TestMCPConnectionErrorsMatchAccessState(t *testing.T) {
+	p := partner(t)
+	up := mockUpstream(t)
+	up.AnonymousHandshake, up.ToolAuthStatus = true, http.StatusForbidden
+	for _, tc := range []struct {
+		name, mode, auth, code string
+		stale, enabled         bool
+	}{
+		{"subscription only", "none", "", "MCP_AUTHORIZATION_REQUIRED", false, false},
+		{"pending OAuth", "oauth", "oauth", "MCP_AUTHORIZATION_REQUIRED", false, false},
+		{"missing OAuth grant", "oauth", "oauth", "MCP_AUTHORIZATION_REQUIRED", false, true},
+		{"revoked", "auto", "reauthorize", "MCP_AUTHORIZATION_REQUIRED", false, false},
+		{"configuration changed", "auto", "none", "MCP_AUTHORIZATION_REQUIRED", true, false},
+		{"paused public service", "none", "none", "MCP_CONNECTION_PAUSED", false, false},
+		{"paused shared headers", "headers", "none", "MCP_CONNECTION_PAUSED", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := addServer(t, up.Resource, tc.mode)
+			row := addConnection(t, p.user.Id, server)
+			require.NoError(t, model.UpdateMCPConnection(row, map[string]any{"enabled": tc.enabled, "auth_status": tc.auth}))
+			if tc.stale {
+				previous := server.Revision
+				server.Revision = uuid.NewString()
+				require.NoError(t, model.UpdateMCPServer(server, previous))
+			}
+			res := invoke(p.engine, server.ID, p.key, "tools/call", "")
+			assert.Equal(t, http.StatusForbidden, res.Code)
+			assert.Contains(t, res.Body.String(), tc.code)
+			check := p.request("POST", "/api/mcp/connections/"+server.ID+"/check", p.session, "{}", http.StatusConflict)
+			assert.Contains(t, check.Body.String(), tc.code)
+			assert.Zero(t, up.Refreshes.Load())
+			assert.Zero(t, up.ToolRequests.Load())
+		})
+	}
+}
+
+func TestMCPLegacyGrantRemainsRefreshable(t *testing.T) {
+	user, identity := fixture(t)
+	up := mockUpstream(t)
+	server := addServer(t, up.Resource, "oauth")
+	start(t, server, identity, up)
+	row, err := model.GetMCPConnection(user.Id, server.ID)
+	require.NoError(t, err)
+	grant := sealMCPFixture(t, "grant:"+row.ID, map[string]any{
+		"access_token": "expired", "refresh_token": "upstream-refresh", "expires_at": 1, "scope": "read",
+		"metadata": map[string]string{"Resource": up.Resource, "Scopes": "read write", "issuer": up.URL, "token_endpoint": up.URL + "/token"},
+		"client": map[string]any{"client_id": "gateway-client-1", "client_secret": "client-secret", "issuer": up.URL,
+			"token_endpoint_auth_method": "client_secret_post", "registered": true, "lifecycle_version": 1},
+	})
+	require.NoError(t, model.UpdateMCPConnection(row, map[string]any{"grant_cipher": grant, "enabled": true}))
+	engine, key := gateway(t, user.Id)
+	require.Equal(t, http.StatusOK, invoke(engine, server.ID, key, "tools/list", "").Code)
+	assert.EqualValues(t, 1, up.Refreshes.Load())
+	assert.Zero(t, up.Exchanges.Load())
+}
+
 func TestMCPCheckPausedConnectionPreservesGrant(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -2539,6 +2601,7 @@ func TestMCPCheckPausedConnectionPreservesGrant(t *testing.T) {
 			var failure *mcp.Failure
 			require.ErrorAs(t, err, &failure)
 			assert.Equal(t, http.StatusConflict, failure.Status)
+			assert.Equal(t, "MCP_CONNECTION_PAUSED", mcp.ErrorCode(failure.Status, failure.Message))
 			after, err := model.GetMCPConnection(user.Id, server.ID)
 			require.NoError(t, err)
 			assert.Equal(t, paused, after, "a paused check must not change saved authorization or check state")
@@ -2616,6 +2679,7 @@ func TestMCPRegistrationDenialDoesNotExpireLogin(t *testing.T) {
 	server := addServer(t, up.Resource, "oauth")
 	response := p.request("POST", "/api/mcp/connections/"+server.ID, p.session, "{}", http.StatusForbidden)
 	assert.Contains(t, response.Body.String(), "MCP authorization request was rejected.")
+	assert.Contains(t, response.Body.String(), "MCP_UPSTREAM_FORBIDDEN")
 	assert.EqualValues(t, 1, up.Registration.Load())
 }
 
@@ -3343,7 +3407,9 @@ func TestMCPPartnerRoundTrip(t *testing.T) {
 	assert.Equal(t, row.GrantCipher, paused.GrantCipher)
 	assert.False(t, paused.Enabled)
 	assert.Contains(t, p.request("GET", path, p.key, "", 200).Body.String(), `"status":"paused"`)
-	assert.Equal(t, 403, invoke(p.engine, id, p.key, "tools/call", "").Code)
+	denied := invoke(p.engine, id, p.key, "tools/call", "")
+	assert.Equal(t, http.StatusForbidden, denied.Code)
+	assert.Contains(t, denied.Body.String(), "MCP_CONNECTION_PAUSED")
 	for _, body := range []string{`{}`, `{"enabled":true}`, `{"enabled":false}{}`} {
 		p.request("PUT", path, p.key, body, 400)
 	}
@@ -3355,7 +3421,7 @@ func TestMCPPartnerRoundTrip(t *testing.T) {
 	disconnected, err := model.GetMCPConnection(p.user.Id, id)
 	require.NoError(t, err)
 	assert.Empty(t, disconnected.GrantCipher)
-	denied := invoke(p.engine, id, p.key, "tools/call", "")
+	denied = invoke(p.engine, id, p.key, "tools/call", "")
 	assert.Equal(t, 403, denied.Code)
 	assert.Contains(t, denied.Body.String(), "MCP_AUTHORIZATION_REQUIRED")
 }
@@ -3572,7 +3638,9 @@ func TestMCPBusinessDenialPreservesGrantDuringCheck(t *testing.T) {
 		resp := invoke(engine, s.ID, key, "tools/list", "")
 		require.Equal(t, 403, resp.Code)
 		assert.Contains(t, resp.Body.String(), "MCP_UPSTREAM_FORBIDDEN")
-		require.Error(t, mcp.CheckConnection(context.Background(), s.ID, identity.AuthSessionIdentity))
+		var failure *mcp.Failure
+		require.ErrorAs(t, mcp.CheckConnection(t.Context(), s.ID, identity.AuthSessionIdentity), &failure)
+		assert.Equal(t, "MCP_UPSTREAM_FORBIDDEN", mcp.ErrorCode(failure.Status, failure.Message))
 		after, err := model.GetMCPConnection(user.Id, s.ID)
 		require.NoError(t, err)
 		assert.True(t, after.Enabled)

@@ -2,7 +2,6 @@ package mcp
 
 import (
 	"context"
-	"errors"
 	"io"
 	"net/http"
 	"sync"
@@ -10,7 +9,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
-	"gorm.io/gorm"
 )
 
 // Recheck the original API key, owner and connection after waiting for a
@@ -31,18 +29,8 @@ func (a gatewayAccess) revalidate(ctx context.Context, matchGrant bool) (*model.
 	if user.Id != row.UserID || token.Id != a.tokenID {
 		return nil, fail(403, "API key access is denied.")
 	}
-	server, current, err := model.GetMCPGatewayConnection(ctx, row.UserID, row.ServerID)
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, DatabaseUnavailable()
-	}
-	if err != nil || !server.Enabled || server.Revision != row.ServerRevision || !current.Enabled ||
-		current.ID != row.ID || current.Revision != row.Revision || current.ServerRevision != server.Revision {
-		return nil, fail(403, "Authorize this MCP server again.")
-	}
-	if matchGrant && current.GrantCipher != row.GrantCipher {
-		return nil, model.ErrMCPConflict
-	}
-	return server, nil
+	server, _, err := revalidateConnection(ctx, row, matchGrant)
+	return server, err
 }
 
 // One registry per gateway instance. Counters cover both stream transports,

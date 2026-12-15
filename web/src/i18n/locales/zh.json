@@ -3988,6 +3988,7 @@
     "MCP configuration changed. Reload and try again.": "MCP 配置已变更，请刷新后重试。",
     "MCP connection change": "MCP 连接变更",
     "MCP connection check failed.": "MCP 连接检测失败。",
+    "MCP connection is paused.": "MCP 连接已暂停。",
     "MCP description must not exceed 500 characters.": "MCP 描述不能超过 500 个字符。",
     "MCP endpoints must use HTTPS.": "MCP 服务地址必须使用 HTTPS。",
     "MCP gateway is not enabled": "MCP 网关尚未启用",

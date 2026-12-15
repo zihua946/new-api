@@ -3988,6 +3988,7 @@
     "MCP configuration changed. Reload and try again.": "MCP configuration changed. Reload and try again.",
     "MCP connection change": "MCP connection change",
     "MCP connection check failed.": "MCP connection check failed.",
+    "MCP connection is paused.": "MCP connection is paused.",
     "MCP description must not exceed 500 characters.": "MCP description must not exceed 500 characters.",
     "MCP endpoints must use HTTPS.": "MCP endpoints must use HTTPS.",
     "MCP gateway is not enabled": "MCP gateway is not enabled",

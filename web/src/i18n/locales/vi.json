@@ -3988,6 +3988,7 @@
     "MCP configuration changed. Reload and try again.": "Cấu hình MCP đã thay đổi. Hãy tải lại và thử lại.",
     "MCP connection change": "Thay đổi kết nối MCP",
     "MCP connection check failed.": "Kiểm tra kết nối MCP thất bại.",
+    "MCP connection is paused.": "Kết nối MCP đã tạm dừng.",
     "MCP description must not exceed 500 characters.": "Mô tả MCP không được vượt quá 500 ký tự.",
     "MCP endpoints must use HTTPS.": "Địa chỉ MCP phải sử dụng HTTPS.",
     "MCP gateway is not enabled": "Cổng MCP chưa được bật",

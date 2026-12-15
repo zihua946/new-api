@@ -17,14 +17,18 @@ import (
 )
 
 type OAuthClient struct {
-	ID                string `json:"client_id"`
-	Secret            string `json:"client_secret,omitempty"`
-	Issuer            string `json:"issuer"`
-	Method            string `json:"token_endpoint_auth_method"`
-	Registered        bool   `json:"registered,omitempty"`
+	ID         string `json:"client_id"`
+	Secret     string `json:"client_secret,omitempty"`
+	Issuer     string `json:"issuer"`
+	Method     string `json:"token_endpoint_auth_method"`
+	Registered bool   `json:"registered,omitempty"`
+}
+
+// Validate management credentials on receipt, but never persist them.
+type registrationResponse struct {
+	OAuthClient
 	RegistrationURI   string `json:"registration_client_uri,omitempty"`
 	RegistrationToken string `json:"registration_access_token,omitempty"`
-	LifecycleVersion  int    `json:"lifecycle_version,omitempty"`
 }
 
 type OAuthMetadata struct {
@@ -258,7 +262,7 @@ func ClientMetadata(serverID string) (map[string]any, error) {
 var registrations singleflight.Group
 
 // Client management credentials must only be sent to the registration origin.
-func validateClientManagement(client *OAuthClient, registration string) error {
+func validateClientManagement(client *registrationResponse, registration string) error {
 	if client.RegistrationURI == "" && client.RegistrationToken == "" {
 		return nil
 	}
@@ -326,7 +330,6 @@ func savedOAuthClient(server *model.MCPServer, issuer string) (*OAuthClient, err
 	}
 	if stored.Issuer == issuer && stored.ID != "" && len(stored.ID) <= 4096 && len(stored.Secret) <= 8192 &&
 		slices.Contains([]string{"none", "client_secret_basic", "client_secret_post"}, stored.Method) && (stored.Method == "none" || stored.Secret != "") {
-		stored.RegistrationURI, stored.RegistrationToken = "", ""
 		return &stored, nil
 	}
 	if !stored.Registered {
@@ -388,7 +391,7 @@ func oauthClient(ctx context.Context, server *model.MCPServer, meta *discovery) 
 			if err != nil {
 				return "", err
 			}
-			var registered OAuthClient
+			var registered registrationResponse
 			err = requestJSON(ctx, http.MethodPost, meta.Registration, bytes.NewReader(data), http.Header{"Content-Type": {"application/json"}}, &registered)
 			if err != nil {
 				var failure *Failure
@@ -402,11 +405,10 @@ func oauthClient(ctx context.Context, server *model.MCPServer, meta *discovery) 
 			}
 			registered.Issuer, registered.Method, registered.Registered = meta.Issuer, method, true
 
-			registered.LifecycleVersion = 1
 			if err := validateClientManagement(&registered, meta.Registration); err != nil {
 				return "", err
 			}
-			client = &registered
+			client = &registered.OAuthClient
 			return seal(client, "client:"+server.ID)
 		})
 		if err != nil {
@@ -422,10 +424,7 @@ func oauthClient(ctx context.Context, server *model.MCPServer, meta *discovery) 
 		return nil, model.ErrMCPConflict
 	}
 	server.Revision = registered.Revision
-	// Management credentials belong only to the server registration, not user grants.
-	client := *registered.Client
-	client.RegistrationURI, client.RegistrationToken = "", ""
-	return &client, nil
+	return registered.Client, nil
 }
 
 func authorizeURL(meta *discovery, client *OAuthClient, state, verifier, callback string) string {

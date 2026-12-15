@@ -136,9 +136,15 @@ func ErrorCode(status int, message string) string {
 	switch message {
 	case databaseError:
 		return "MCP_DATABASE_UNAVAILABLE"
+	case "MCP server is unavailable.":
+		return "MCP_NOT_FOUND"
+	case "MCP configuration changed. Reload and try again.":
+		return "MCP_CONFLICT"
+	case "MCP connection is paused.":
+		return "MCP_CONNECTION_PAUSED"
 	case "Authorize this MCP server in the marketplace first.", "Authorize this MCP server again.":
 		return "MCP_AUTHORIZATION_REQUIRED"
-	case "MCP upstream access denied.":
+	case "MCP upstream access denied.", "MCP authorization request was rejected.":
 		return "MCP_UPSTREAM_FORBIDDEN"
 	case "MCP authorization is refreshing. Retry shortly.":
 		return "MCP_REFRESH_PENDING"

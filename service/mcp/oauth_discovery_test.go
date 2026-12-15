@@ -47,7 +47,7 @@ func TestClientManagementTransportValidation(t *testing.T) {
 		{"relative URL", "/registration/123", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client := OAuthClient{RegistrationURI: tc.target, RegistrationToken: "private-management-token"}
+			client := registrationResponse{RegistrationURI: tc.target, RegistrationToken: "private-management-token"}
 			err := validateClientManagement(&client, "https://sso.example/api/oauth/register?organization=example")
 			if tc.want == "" {
 				require.Error(t, err)

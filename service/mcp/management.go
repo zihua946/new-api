@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
@@ -142,32 +141,14 @@ func serverView(server *model.MCPServer, row *model.MCPUserConnection, base stri
 				}
 			}
 		}
-		if row.AuthStatus == "reauthorize" {
-			view.AuthorizationStatus = "reauthorize"
-		}
-		if row.AuthStatus == "none" || row.AuthStatus == "" && row.Enabled && row.GrantCipher == "" {
-			view.AuthorizationStatus = "not_required"
-		}
-		if row.GrantCipher != "" {
-			view.AuthorizationStatus = "authorized"
-			var grant OAuthGrant
-			if open(row.GrantCipher, "grant:"+row.ID, &grant) != nil || grant.state(time.Now()) == grantReauthorizationRequired {
-				view.AuthorizationStatus = "reauthorize"
-			}
-		}
-		if row.ServerRevision != server.Revision {
-			// A membership without a connection has no prior access to renew.
-			if row.Enabled || row.AuthStatus != "" || row.GrantCipher != "" {
-				view.AuthorizationStatus = "reauthorize"
-			}
-		}
-		if view.AuthorizationStatus == "authorized" || view.AuthorizationStatus == "not_required" {
+		view.AuthorizationStatus = connectionAuthorization(server, row)
+		switch view.AuthorizationStatus {
+		case "authorized", "not_required":
 			view.Status = "paused"
 			if row.Enabled {
 				view.Status = "connected"
 			}
-		}
-		if view.AuthorizationStatus == "reauthorize" {
+		case "reauthorize":
 			view.Status = "reauthorize"
 		}
 	}

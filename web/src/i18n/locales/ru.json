@@ -3988,6 +3988,7 @@
     "MCP configuration changed. Reload and try again.": "Конфигурация MCP изменилась. Обновите страницу и повторите.",
     "MCP connection change": "Изменение подключения MCP",
     "MCP connection check failed.": "Проверка подключения MCP не удалась.",
+    "MCP connection is paused.": "Подключение MCP приостановлено.",
     "MCP description must not exceed 500 characters.": "Описание MCP не должно превышать 500 символов.",
     "MCP endpoints must use HTTPS.": "Адреса MCP должны использовать HTTPS.",
     "MCP gateway is not enabled": "Шлюз MCP не включён",

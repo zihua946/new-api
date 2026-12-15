@@ -3988,6 +3988,7 @@
     "MCP configuration changed. Reload and try again.": "MCP 設定が変更されました。再読み込みしてやり直してください。",
     "MCP connection change": "MCP 接続の変更",
     "MCP connection check failed.": "MCP 接続の確認に失敗しました。",
+    "MCP connection is paused.": "MCP 接続は一時停止中です。",
     "MCP description must not exceed 500 characters.": "MCP の説明は 500 文字以内で入力してください。",
     "MCP endpoints must use HTTPS.": "MCP エンドポイントには HTTPS が必要です。",
     "MCP gateway is not enabled": "MCP ゲートウェイは無効です",

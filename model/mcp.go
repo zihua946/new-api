@@ -96,9 +96,16 @@ func GetMCPServerForUser(id string, userID int) (*MCPServer, error) {
 
 // Adding a membership never clears an existing grant or changes its enabled state.
 func AddMCPConnection(userID int, serverID string) (*MCPUserConnection, error) {
+	_, row, err := EnsureMCPConnection(userID, serverID, "")
+	return row, err
+}
+
+// EnsureMCPConnection returns the server checked under the membership lock.
+// A delegated consent must still match its server before we add a membership.
+func EnsureMCPConnection(userID int, serverID, expectedRevision string) (*MCPServer, *MCPUserConnection, error) {
+	var server MCPServer
 	var row MCPUserConnection
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		var server MCPServer
 		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
 			if err := tx.Model(&MCPServer{}).Where("id = ?", serverID).UpdateColumn("revision", gorm.Expr("revision")).Error; err != nil {
 				return err
@@ -107,6 +114,9 @@ func AddMCPConnection(userID int, serverID string) (*MCPUserConnection, error) {
 		if err := lockForUpdate(tx).Where("id = ? AND enabled = ? AND (owner_user_id = 0 OR owner_user_id = ?)", serverID, true, userID).First(&server).Error; err != nil {
 			return err
 		}
+		if expectedRevision != "" && server.Revision != expectedRevision {
+			return ErrMCPConflict
+		}
 		row = MCPUserConnection{ID: uuid.NewString(), UserID: userID, ServerID: serverID, ServerRevision: server.Revision, Revision: uuid.NewString()}
 		if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "user_id"}, {Name: "server_id"}}, DoNothing: true}).Create(&row).Error; err != nil {
 			return err
@@ -114,7 +124,7 @@ func AddMCPConnection(userID int, serverID string) (*MCPUserConnection, error) {
 		row = MCPUserConnection{}
 		return tx.Where("user_id = ? AND server_id = ?", userID, serverID).First(&row).Error
 	})
-	return &row, err
+	return &server, &row, err
 }
 
 func RemoveMCPConnection(userID int, serverID string) error {
@@ -150,7 +160,7 @@ func GetMCPPrincipal(ctx context.Context, key string) (*User, *Token, error) {
 func GetMCPGatewayConnection(ctx context.Context, userID int, serverID string) (*MCPServer, *MCPUserConnection, error) {
 	db := DB.WithContext(ctx)
 	connections := db.Model(&MCPUserConnection{}).
-		Select("id", "server_id", "server_revision", "revision", "enabled", "grant_cipher", "refresh_claim").
+		Select("id", "server_id", "server_revision", "revision", "enabled", "auth_status", "grant_cipher", "refresh_claim").
 		Where("user_id = ? AND server_id = ?", userID, serverID)
 	var result struct {
 		MCPServer
@@ -160,7 +170,7 @@ func GetMCPGatewayConnection(ctx context.Context, userID int, serverID string) (
 		Select(`mcp_servers.id, mcp_servers.url, mcp_servers.gateway_path, mcp_servers.auth_mode,
 			mcp_servers.timeout, mcp_servers.enabled, mcp_servers.revision, mcp_servers.headers_cipher,
 			c.id AS conn_id, c.server_revision AS conn_server_revision, c.revision AS conn_revision,
-			c.enabled AS conn_enabled, c.grant_cipher AS conn_grant_cipher, c.refresh_claim AS conn_refresh_claim`).
+			c.enabled AS conn_enabled, c.auth_status AS conn_auth_status, c.grant_cipher AS conn_grant_cipher, c.refresh_claim AS conn_refresh_claim`).
 		Joins("LEFT JOIN (?) AS c ON c.server_id = mcp_servers.id", connections).
 		Where("mcp_servers.id = ? AND (owner_user_id = 0 OR owner_user_id = ?)", serverID, userID).
 		Take(&result).Error
