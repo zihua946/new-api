@@ -144,7 +144,7 @@ test.each(['ab12cd34', '23456723', '01234567'])(
   }
 )
 
-test('a legacy callback leaves the market connection usable with only the existing removal action', async () => {
+test('a legacy callback leaves the market connection usable without a scope upgrade', async () => {
   const server = {
     ...market,
     id: 'ab12cd34',
@@ -239,12 +239,14 @@ test('the market connection dot follows the switch even when a paused grant and 
       },
     }
   })
-  vi.spyOn(api, 'request').mockImplementation(async (config) => {
-    if (config.url === '/api/mcp/connections/market') {
-      paused = config.method === 'PUT'
-    }
-    return { data: { success: true, data: null } }
-  })
+  const request = vi
+    .spyOn(api, 'request')
+    .mockImplementation(async (config) => {
+      if (config.url === '/api/mcp/connections/market') {
+        paused = config.data === '{"enabled":false}'
+      }
+      return { data: { success: true, data: null } }
+    })
   await renderMarketplace('mine')
   const row = await screen.findByRole('article', { name: market.name })
   const toggle = within(row).getByRole('switch')
@@ -263,10 +265,85 @@ test('the market connection dot follows the switch even when a paused grant and 
   await waitFor(() => expect(toggle).toBeEnabled())
   await user.click(toggle)
   await waitFor(() => expect(toggle).toBeChecked())
+  for (const [index, enabled] of [false, true].entries()) {
+    expect(request).toHaveBeenNthCalledWith(
+      index + 1,
+      expect.objectContaining({
+        method: 'PUT',
+        url: '/api/mcp/connections/market',
+        data: JSON.stringify({ enabled }),
+      })
+    )
+  }
   expect(within(row).getByRole('img', { name: 'Healthy' })).toHaveClass(
     'bg-success'
   )
 })
+
+test.each(['personal', 'marketplace'])(
+  'deleting %s authorization preserves the server until the user connects again',
+  async (source) => {
+    const user = userEvent.setup()
+    let deleted = false
+    vi.spyOn(api, 'get').mockImplementation(async () => {
+      const server = {
+        ...market,
+        source,
+        has_connection: true,
+        status: deleted ? 'disconnected' : 'paused',
+        authorization_status: deleted ? 'unauthorized' : 'authorized',
+      }
+      return {
+        data: {
+          success: true,
+          data: { items: [server], total: 1, mine_total: 1 },
+        },
+      }
+    })
+    const request = vi
+      .spyOn(api, 'request')
+      .mockImplementation(async (config) => {
+        if (config.method === 'DELETE') deleted = true
+        return { data: { success: true, data: { checked: true } } }
+      })
+    await renderMarketplace('mine')
+    const row = within(
+      await screen.findByRole('article', { name: market.name })
+    )
+    expect(row.queryByRole('button', { name: 'Reset' })).not.toBeInTheDocument()
+    const remove = row.getByRole('button', { name: 'Delete authorization' })
+    await user.click(remove)
+    await user.click(await screen.findByRole('button', { name: 'Cancel' }))
+    expect(request).not.toHaveBeenCalled()
+    await user.click(remove)
+    const dialog = within(
+      await screen.findByRole('alertdialog', {
+        name: 'Delete MCP authorization',
+      })
+    )
+    await user.click(dialog.getByRole('button', { name: 'Delete' }))
+    await row.findByText('Not connected')
+    expect(request).toHaveBeenCalledOnce()
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: 'DELETE',
+        url: '/api/mcp/connections/market',
+      })
+    )
+    expect(
+      row.queryByRole('button', { name: 'Delete authorization' })
+    ).not.toBeInTheDocument()
+    await user.click(row.getByRole('switch'))
+    await waitFor(() =>
+      expect(request).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          method: 'POST',
+          url: '/api/mcp/connections/market',
+        })
+      )
+    )
+  }
+)
 
 test('adding a market server keeps it in My MCP servers when authorization discovery fails', async () => {
   const user = userEvent.setup()

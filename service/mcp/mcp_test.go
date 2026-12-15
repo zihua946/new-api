@@ -1379,7 +1379,7 @@ func TestMCPUnicodeResourceDiscovery(t *testing.T) {
 	}
 }
 
-func TestMCPPauseResumeAndReset(t *testing.T) {
+func TestMCPPauseResumeAndDeleteAuthorization(t *testing.T) {
 	user, identity := fixture(t)
 	up := mockUpstream(t)
 	server := addServer(t, up.URL+"/mcp", "auto")
@@ -1406,10 +1406,10 @@ func TestMCPPauseResumeAndReset(t *testing.T) {
 	assert.EqualValues(t, 1, up.Registration.Load())
 	assert.Equal(t, http.StatusOK, invoke(engine, server.ID, key, "tools/list", "").Code)
 	require.NoError(t, model.DisconnectMCPConnection(user.Id, server.ID))
-	reset, err := model.GetMCPConnection(user.Id, server.ID)
+	deleted, err := model.GetMCPConnection(user.Id, server.ID)
 	require.NoError(t, err)
-	assert.Empty(t, reset.GrantCipher)
-	assert.False(t, reset.Enabled)
+	assert.Empty(t, deleted.GrantCipher)
+	assert.False(t, deleted.Enabled)
 	flow = start(t, server, identity, up)
 	require.NoError(t, model.PauseMCPConnection(user.Id, server.ID))
 	_, err = mcp.CompleteConnection(context.Background(), server.ID, flow.State, flow.Cookie, "code", up.URL, "")
@@ -1507,8 +1507,9 @@ func TestMCPConnectionUsesSessionWithoutPasswordProof(t *testing.T) {
 	}{
 		{"connect", "POST", "{}", true, 200},
 		{"pause", "PUT", `{"enabled":false}`, true, 200},
-		{"cannot bypass authorization with PUT", "PUT", `{"enabled":true}`, true, 400},
-		{"reset", "DELETE", "{}", true, 200},
+		{"resume previously approved public server", "PUT", `{"enabled":true}`, true, 200},
+		{"delete authorization", "DELETE", "{}", true, 200},
+		{"no approval after deletion", "PUT", `{"enabled":true}`, true, 409},
 		{"missing session", "POST", "{}", false, 401},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3031,7 +3032,7 @@ func TestMCPLateRejectionPreservesRefreshedGrant(t *testing.T) {
 }
 
 func TestMCPLateAuthorizationChallengeCannotOverwriteConnectionChanges(t *testing.T) {
-	for _, change := range []string{"pause", "reset", "remove", "configuration"} {
+	for _, change := range []string{"pause", "delete authorization", "remove", "configuration"} {
 		t.Run(change, func(t *testing.T) {
 			user, identity := fixture(t)
 			up := mockUpstream(t)
@@ -3048,7 +3049,7 @@ func TestMCPLateAuthorizationChallengeCannotOverwriteConnectionChanges(t *testin
 			switch change {
 			case "pause":
 				err = model.PauseMCPConnection(user.Id, server.ID)
-			case "reset":
+			case "delete authorization":
 				err = model.DisconnectMCPConnection(user.Id, server.ID)
 			case "remove":
 				err = model.RemoveMCPConnection(user.Id, server.ID)
@@ -3075,7 +3076,7 @@ func TestMCPLateAuthorizationChallengeCannotOverwriteConnectionChanges(t *testin
 }
 
 func TestMCPAuthorizationChallengeIsClearedOrBoundToConfiguration(t *testing.T) {
-	for _, change := range []string{"reset", "configuration", "blocked metadata"} {
+	for _, change := range []string{"delete authorization", "configuration", "blocked metadata"} {
 		t.Run(change, func(t *testing.T) {
 			user, identity := fixture(t)
 			up := mockUpstream(t)
@@ -3090,7 +3091,7 @@ func TestMCPAuthorizationChallengeIsClearedOrBoundToConfiguration(t *testing.T) 
 			require.NoError(t, err)
 			assert.NotEmpty(t, row.ChallengeCipher)
 			assert.NotContains(t, row.ChallengeCipher, "localhost")
-			if change == "reset" {
+			if change == "delete authorization" {
 				require.NoError(t, model.DisconnectMCPConnection(user.Id, server.ID))
 			} else if change == "configuration" {
 				previous := server.Revision
@@ -3410,20 +3411,49 @@ func TestMCPPartnerRoundTrip(t *testing.T) {
 	denied := invoke(p.engine, id, p.key, "tools/call", "")
 	assert.Equal(t, http.StatusForbidden, denied.Code)
 	assert.Contains(t, denied.Body.String(), "MCP_CONNECTION_PAUSED")
-	for _, body := range []string{`{}`, `{"enabled":true}`, `{"enabled":false}{}`} {
+	for _, body := range []string{`{}`, `{"enabled":null}`, `{"enabled":"true"}`, `{"enabled":false}{}`} {
 		p.request("PUT", path, p.key, body, 400)
 	}
-	resumed := p.consent(p.ticket(id), "confirm", 200)
-	assert.Contains(t, resumed.Body.String(), "result=success")
+	p.request("PUT", path, p.key, `{"enabled":true}`, 200)
+	resumed, err := model.GetMCPConnection(p.user.Id, id)
+	require.NoError(t, err)
+	assert.True(t, resumed.Enabled)
+	assert.Equal(t, row.GrantCipher, resumed.GrantCipher)
+	assert.NotEqual(t, paused.Revision, resumed.Revision)
+	p.request("PUT", path, p.key, `{"enabled":true}`, 200)
+	again, err := model.GetMCPConnection(p.user.Id, id)
+	require.NoError(t, err)
+	assert.Equal(t, resumed.Revision, again.Revision)
 	assert.Equal(t, 200, invoke(p.engine, id, p.key, "tools/call", "").Code)
 	assert.EqualValues(t, 1, up.Exchanges.Load())
 	p.request("DELETE", path, p.key, "", 200)
 	disconnected, err := model.GetMCPConnection(p.user.Id, id)
 	require.NoError(t, err)
 	assert.Empty(t, disconnected.GrantCipher)
+	assert.Contains(t, p.request("PUT", path, p.key, `{"enabled":true}`, 409).Body.String(), "MCP_AUTHORIZATION_REQUIRED")
+	assert.Contains(t, p.request("GET", path, p.key, "", 200).Body.String(), `"has_connection":true`)
 	denied = invoke(p.engine, id, p.key, "tools/call", "")
 	assert.Equal(t, 403, denied.Code)
 	assert.Contains(t, denied.Body.String(), "MCP_AUTHORIZATION_REQUIRED")
+}
+
+func TestMCPResumeRequiresExistingApproval(t *testing.T) {
+	p := partner(t)
+	up := mockUpstream(t)
+	server := addServer(t, up.Resource, "oauth")
+	path := "/api/mcp/connections/" + server.ID
+	partnerPath := partnerBase + "/connections/" + server.ID
+	const enable = `{"enabled":true}`
+	p.request("PUT", partnerPath, p.key, enable, 409)
+	p.request("POST", "/api/mcp/subscriptions/"+server.ID, p.session, "{}", 200)
+	p.request("PUT", path, p.session, enable, 409)
+	p.request("POST", path, p.session, "{}", 200)
+	p.request("PUT", partnerPath, p.key, enable, 409)
+	p.request("POST", path+"/reset", p.session, "{}", 404)
+	p.request("DELETE", path, p.session, "", 200)
+	p.request("PUT", path, p.session, enable, 409)
+	assert.Zero(t, up.Exchanges.Load())
+	assert.Zero(t, up.Refreshes.Load())
 }
 
 func TestMCPPartnerOAuthFailureReturns(t *testing.T) {
@@ -3508,6 +3538,8 @@ func TestMCPPartnerAccessBoundaries(t *testing.T) {
 	p.request("DELETE", partnerBase+"/connections/"+foreign.ID, p.key, "", 404)
 	p.request("PUT", partnerBase+"/connections/"+foreign.ID, p.key, `{"enabled":false}`, 404)
 	p.request("PUT", partnerBase+"/connections/"+s.ID, ordinary, `{"enabled":false}`, 403)
+	p.request("PUT", partnerBase+"/connections/"+s.ID, ordinary, `{"enabled":true}`, 403)
+	p.request("PUT", partnerBase+"/connections/"+foreign.ID, p.key, `{"enabled":true}`, 404)
 	for _, tc := range []struct {
 		method, path, header, value string
 		status                      int
