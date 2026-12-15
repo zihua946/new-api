@@ -233,9 +233,12 @@ func probeCall(ctx context.Context, client *http.Client, target string, headers 
 	request.Header.Set("Accept", "application/json, text/event-stream")
 	response, err := client.Do(request)
 	if err != nil {
-		return nil, nil, fail(502, "MCP connection check failed.")
+		return nil, nil, upstreamRequestError(err, "MCP connection check failed.")
 	}
 	defer response.Body.Close()
+	if failure := upstreamFailure(response); failure != nil {
+		return response.Header, nil, failure
+	}
 	// Reserve HTTP 401 for the caller's own login. Preserve a Bearer challenge
 	// for the connection owner without forwarding upstream credentials or text.
 	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
@@ -279,9 +282,15 @@ func probeCall(ctx context.Context, client *http.Client, target string, headers 
 				data.WriteByte('\n')
 			}
 		}
+		if err := scanner.Err(); err != nil {
+			return nil, nil, upstreamRequestError(err, "Invalid MCP protocol response.")
+		}
 	} else {
 		data, readErr := io.ReadAll(reader)
-		if readErr != nil || len(data) > MaxBody || common.Unmarshal(data, &reply) != nil {
+		if readErr != nil {
+			return nil, nil, upstreamRequestError(readErr, "Invalid MCP protocol response.")
+		}
+		if len(data) > MaxBody || common.Unmarshal(data, &reply) != nil {
 			return nil, nil, fail(502, "Invalid MCP protocol response.")
 		}
 	}

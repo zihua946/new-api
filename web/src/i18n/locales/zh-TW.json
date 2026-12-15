@@ -6499,6 +6499,7 @@
     "Some channels failed: {{errorMsg}}": "部分渠道失敗：{{errorMsg}}",
     "Some files could not be deleted ({{failed}}/{{total}})": "部分檔案刪除失敗（{{failed}}/{{total}}）",
     "Some matching models are hidden or have no available channel.": "部分符合規則的模型已隱藏或暫無可用渠道。",
+    "Some permissions were not granted. Your existing MCP connection is unchanged.": "部分權限未獲核准，現有的 MCP 連線維持不變。",
     "Some plugin information could not be read": "部分外掛資訊無法讀取",
     "Something went wrong!": "出現錯誤！",
     "Sonnet Model": "Sonnet 模型",

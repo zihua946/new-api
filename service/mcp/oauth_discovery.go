@@ -148,7 +148,12 @@ func scopeUnion(previous, required string) string {
 			scopes = append(scopes, scope)
 		}
 	}
+	slices.Sort(scopes)
 	return strings.Join(scopes, " ")
+}
+
+func (grant *OAuthGrant) coversScopes(required string) bool {
+	return scopeUnion(grant.Scope, required) == scopeUnion(grant.Scope, "")
 }
 
 // A nil result leaves the original access denial and the saved grant intact.
@@ -162,11 +167,11 @@ func recordAuthorizationChallenge(row *model.MCPUserConnection, challenge *oauth
 		if err := open(row.GrantCipher, "grant:"+row.ID, &grant); err != nil {
 			return err
 		}
-		previous := scopeUnion("", grant.Meta.Scopes)
+		// Keep previously requested scopes in the next request, but only
+		// the issued scope can establish that a permission was granted.
+		previous := scopeUnion(grant.Meta.Scopes, grant.Scope)
 		union := scopeUnion(previous, challenge.Scope)
-		// A repeated challenge cannot be satisfied by requesting the same
-		// permissions again. Leave other authorized tools usable.
-		if len(union) > 8192 || union == previous {
+		if len(union) > 8192 || grant.coversScopes(challenge.Scope) {
 			return nil
 		}
 		challenge.PreviousScopes = previous
@@ -201,6 +206,11 @@ func recordAuthorizationChallenge(row *model.MCPUserConnection, challenge *oauth
 	return fail(http.StatusForbidden, "Authorize this MCP server again.")
 }
 
+func discoveryUnavailable(err error) bool {
+	var failure *Failure
+	return errors.As(err, &failure) && (failure.Status == http.StatusTooManyRequests || failure.Status >= 500)
+}
+
 func discover(ctx context.Context, server *model.MCPServer, challenge *oauthChallenge) (*discovery, bool, error) {
 	u, err := endpoint(server.URL)
 	if err != nil {
@@ -232,7 +242,7 @@ func discover(ctx context.Context, server *model.MCPServer, challenge *oauthChal
 	if legacy {
 		headers.Set("Mcp-Protocol-Version", "2025-11-25")
 		responseHeaders, _, probeErr = probeCall(ctx, client, server.URL, headers, "initialize")
-		if session := responseHeaders.Get("Mcp-Session-Id"); session != "" && len(session) <= 4096 {
+		if session := responseHeaders.Get("Mcp-Session-Id"); probeErr == nil && session != "" && len(session) <= 4096 {
 			request, requestErr := http.NewRequestWithContext(ctx, http.MethodDelete, server.URL, nil)
 			if requestErr == nil {
 				request.Header = headers.Clone()
@@ -243,6 +253,9 @@ func discover(ctx context.Context, server *model.MCPServer, challenge *oauthChal
 				}
 			}
 		}
+	}
+	if discoveryUnavailable(probeErr) {
+		return nil, false, probeErr
 	}
 	if probeErr == nil && server.AuthMode == "auto" && challenge == nil {
 		if !legacy {
@@ -270,6 +283,9 @@ func discover(ctx context.Context, server *model.MCPServer, challenge *oauthChal
 	}
 	for _, location := range locations {
 		err = requestJSON(ctx, http.MethodGet, location, nil, nil, &resource)
+		if discoveryUnavailable(err) {
+			return nil, false, err
+		}
 		if err == nil {
 			break
 		}
@@ -304,6 +320,9 @@ func discover(ctx context.Context, server *model.MCPServer, challenge *oauthChal
 	var meta OAuthMetadata
 	for _, location := range locations {
 		err = requestJSON(ctx, http.MethodGet, location, nil, nil, &meta)
+		if discoveryUnavailable(err) {
+			return nil, false, err
+		}
 		if err == nil {
 			break
 		}

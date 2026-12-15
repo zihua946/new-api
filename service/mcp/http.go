@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -76,6 +77,41 @@ func httpClient(timeout time.Duration) *http.Client {
 	return client
 }
 
+func upstreamRequestError(err error, message string) error {
+	var networkError net.Error
+	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &networkError) && networkError.Timeout() {
+		return fail(http.StatusGatewayTimeout, "MCP upstream request timed out.")
+	}
+	return fail(http.StatusBadGateway, message)
+}
+
+// A busy or unavailable upstream cannot tell us whether OAuth is required.
+// Keep its retry advice without forwarding arbitrary headers or error text.
+func upstreamFailure(response *http.Response) *Failure {
+	status := response.StatusCode
+	if status != http.StatusTooManyRequests && status < 500 {
+		return nil
+	}
+	failure := &Failure{Status: status, Message: "MCP upstream request failed."}
+	if status == http.StatusTooManyRequests {
+		failure.Message = "Too many requests"
+	} else if status == http.StatusGatewayTimeout {
+		failure.Message = "MCP upstream request timed out."
+	}
+	if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
+		value := response.Header.Get("Retry-After")
+		seconds, err := strconv.Atoi(value)
+		if err != nil {
+			seconds = 0
+			if until, err := http.ParseTime(value); err == nil {
+				seconds = int(time.Until(until)/time.Second) + 1
+			}
+		}
+		failure.RetryAfter = min(3600, max(0, seconds))
+	}
+	return failure
+}
+
 func requestJSON(ctx context.Context, method, target string, body io.Reader, headers http.Header, result any) error {
 	if _, err := endpoint(target); err != nil {
 		return err
@@ -94,22 +130,15 @@ func requestJSON(ctx context.Context, method, target string, body io.Reader, hea
 	client := httpClient(15 * time.Second)
 	response, err := client.Do(request)
 	if err != nil {
-		return fail(502, "MCP authorization endpoint is unavailable.")
+		return upstreamRequestError(err, "MCP authorization endpoint is unavailable.")
 	}
 	defer response.Body.Close()
+	if failure := upstreamFailure(response); failure != nil {
+		return failure
+	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, (128<<10)+1))
 	if response.StatusCode != 200 && response.StatusCode != 201 {
 		failure := &Failure{Status: response.StatusCode, Message: "MCP authorization request was rejected."}
-		if response.StatusCode == 429 || response.StatusCode == 503 {
-			value := response.Header.Get("Retry-After")
-			seconds, parseErr := strconv.Atoi(value)
-			if parseErr != nil {
-				if until, err := http.ParseTime(value); err == nil {
-					seconds = int(time.Until(until)/time.Second) + 1
-				}
-			}
-			failure.RetryAfter = min(3600, max(0, seconds))
-		}
 		// Only explicit OAuth errors can invalidate a client or a grant.
 		// Never retain upstream descriptions, arbitrary strings or credentials.
 		if err == nil && len(data) <= 128<<10 && (response.StatusCode == 400 || response.StatusCode == 401) {
@@ -125,7 +154,10 @@ func requestJSON(ctx context.Context, method, target string, body io.Reader, hea
 		}
 		return failure
 	}
-	if err != nil || len(data) > 128<<10 || common.Unmarshal(data, result) != nil {
+	if err != nil {
+		return upstreamRequestError(err, "MCP authorization endpoint is unavailable.")
+	}
+	if len(data) > 128<<10 || common.Unmarshal(data, result) != nil {
 		return fail(502, "Invalid MCP authorization response.")
 	}
 	return nil

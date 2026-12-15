@@ -6499,6 +6499,7 @@
     "Some channels failed: {{errorMsg}}": "Некоторые каналы не удались: {{errorMsg}}",
     "Some files could not be deleted ({{failed}}/{{total}})": "Не удалось удалить некоторые файлы ({{failed}}/{{total}})",
     "Some matching models are hidden or have no available channel.": "Часть соответствующих моделей скрыта или не имеет доступных каналов.",
+    "Some permissions were not granted. Your existing MCP connection is unchanged.": "Часть разрешений не предоставлена. Текущее подключение MCP осталось без изменений.",
     "Some plugin information could not be read": "Не удалось прочитать часть данных плагина",
     "Something went wrong!": "Что-то пошло не так!",
     "Sonnet Model": "Модель Sonnet",

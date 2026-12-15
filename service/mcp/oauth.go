@@ -25,6 +25,8 @@ const (
 	oauthRefreshWindow = 30 * time.Second
 )
 
+var ErrPartialScopeUpgrade = errors.New("MCP scope upgrade was only partially granted")
+
 type OAuthGrant struct {
 	AccessToken  string      `json:"access_token"`
 	RefreshToken string      `json:"refresh_token"`
@@ -309,6 +311,12 @@ func CompleteConnection(ctx context.Context, serverID, state, cookie, code, issu
 			return result, err
 		}
 	}
+	// The issuer may grant fewer scopes than requested. Keep the current
+	// grant, its sessions and the pending challenge until the full upgrade
+	// succeeds. This callback has already consumed its one-time state.
+	if flow.UpgradeHash != "" && !grant.coversScopes(flow.Meta.Scopes) {
+		return result, ErrPartialScopeUpgrade
+	}
 	encrypted, err := seal(grant, "grant:"+current.ID)
 	if err != nil {
 		return result, err
@@ -338,11 +346,11 @@ func exchangeToken(ctx context.Context, grant *OAuthGrant, values url.Values) er
 		return fail(422, "Unsupported MCP OAuth client authentication method.")
 	}
 	var token struct {
-		AccessToken  string `json:"access_token"`
-		RefreshToken string `json:"refresh_token"`
-		TokenType    string `json:"token_type"`
-		ExpiresIn    *int64 `json:"expires_in"`
-		Scope        string `json:"scope"`
+		AccessToken  string  `json:"access_token"`
+		RefreshToken string  `json:"refresh_token"`
+		TokenType    string  `json:"token_type"`
+		ExpiresIn    *int64  `json:"expires_in"`
+		Scope        *string `json:"scope"`
 	}
 	if err := requestJSON(ctx, http.MethodPost, grant.Meta.Token, strings.NewReader(values.Encode()), headers, &token); err != nil {
 		return err
@@ -358,9 +366,11 @@ func exchangeToken(ctx context.Context, grant *OAuthGrant, values url.Values) er
 	if token.RefreshToken != "" {
 		grant.RefreshToken = token.RefreshToken
 	}
-	if token.Scope != "" {
-		grant.Scope = token.Scope
-	} else if grant.Scope == "" {
+	if token.Scope != nil {
+		grant.Scope = *token.Scope
+	} else if values.Get("grant_type") == "authorization_code" {
+		// Omission means the requested scope was granted. A refresh without
+		// scope retains the permissions of the previous access token.
 		grant.Scope = grant.Meta.Scopes
 	}
 	return nil

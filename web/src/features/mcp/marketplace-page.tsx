@@ -88,7 +88,7 @@ function MarketplaceCatalog() {
   const navigate = useNavigate()
   const params = useSearch({ strict: false }) as {
     tab?: 'marketplace' | 'mine'
-    oauth?: 'success' | 'failed'
+    oauth?: 'success' | 'partial' | 'failed'
     server?: string
   }
   const tab = params.tab ?? 'marketplace'
@@ -197,6 +197,16 @@ function MarketplaceCatalog() {
     }
   }, [enabled, params.oauth, params.server, mutate])
   const pending = mutation.isPending
+  let oauthMessage: string | undefined
+  if (params.oauth === 'success') {
+    oauthMessage = t('MCP authorization completed.')
+  } else if (params.oauth === 'partial') {
+    oauthMessage = t(
+      'Some permissions were not granted. Your existing MCP connection is unchanged.'
+    )
+  } else if (params.oauth === 'failed') {
+    oauthMessage = t('MCP authorization failed or expired. Please reconnect.')
+  }
   const servers = query.data?.items ?? []
   const personal = servers.filter((server) => server.source === 'personal')
   const market = servers.filter((server) => server.source !== 'personal')
@@ -276,16 +286,12 @@ function MarketplaceCatalog() {
         )}
         {enabled && (
           <>
-            {params.oauth && (
+            {oauthMessage && (
               <Alert
                 variant={params.oauth === 'failed' ? 'destructive' : 'default'}
               >
                 <AlertDescription className='flex items-center justify-between gap-3'>
-                  {params.oauth === 'success'
-                    ? t('MCP authorization completed.')
-                    : t(
-                        'MCP authorization failed or expired. Please reconnect.'
-                      )}
+                  {oauthMessage}
                   <Button
                     size='sm'
                     variant='ghost'
@@ -427,7 +433,6 @@ function MarketplaceCatalog() {
                   path: `/api/mcp/personal/${editing}`,
                   body: JSON.stringify(value),
                   verify: true,
-                  connectSaved: true,
                   enterMine: true,
                 })
               }

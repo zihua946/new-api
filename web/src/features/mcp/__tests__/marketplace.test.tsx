@@ -144,6 +144,30 @@ test.each(['ab12cd34', '23456723', '01234567'])(
   }
 )
 
+test('a partial OAuth upgrade offers a manual retry without checking or reconnecting', async () => {
+  const server = {
+    ...market,
+    id: 'ab12cd34',
+    status: 'connected',
+    authorization_status: 'authorized',
+    has_connection: true,
+    scope_upgrade_required: true,
+  }
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { items: [server], total: 1, mine_total: 1 } },
+  })
+  const request = vi.spyOn(api, 'request')
+  await renderMarketplace('mine', '&oauth=partial&server=ab12cd34')
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'Some permissions were not granted. Your existing MCP connection is unchanged.'
+  )
+  expect(await screen.findByRole('switch')).toBeChecked()
+  expect(
+    screen.getByRole('button', { name: 'Grant more access' })
+  ).toBeEnabled()
+  expect(request).not.toHaveBeenCalled()
+})
+
 test.each([
   '&oauth=failed&server=ab12cd34',
   '&oauth=success',
@@ -385,7 +409,13 @@ test.each(['manual', 'json'] as const)(
       )
       await user.click(screen.getByRole('button', { name: 'Import' }))
     }
-    await waitFor(() => expect(request).toHaveBeenCalled())
+    await waitFor(() =>
+      expect(request.mock.calls.map(([config]) => config.url)).toEqual([
+        mode === 'manual' ? '/api/mcp/personal' : '/api/mcp/personal/import',
+        '/api/mcp/connections/personal',
+        '/api/mcp/connections/personal/check',
+      ])
+    )
     const config = request.mock.calls[0][0]
     expect(config).toMatchObject({
       method: 'POST',
@@ -466,13 +496,15 @@ test.each(['personal', 'marketplace'] as const)(
   }
 )
 
-test('canceling verification preserves personal edits without refreshing or writing MCP data, and retry still requires proof', async () => {
+test('canceling verification preserves edits and a verified rename leaves a paused server paused', async () => {
   const user = userEvent.setup()
   const personal = {
     ...market,
     id: 'private',
     name: 'Custom tools',
     source: 'personal',
+    status: 'paused',
+    authorization_status: 'authorized',
     has_connection: true,
     url: 'https://example.com/mcp',
     revision: 'original',
@@ -569,6 +601,12 @@ test('canceling verification preserves personal edits without refreshing or writ
       screen.queryByRole('dialog', { name: 'Edit MCP server' })
     ).not.toBeInTheDocument()
   )
+  const toggle = await screen.findByRole('switch')
+  await waitFor(() => expect(toggle).toBeEnabled())
+  expect(toggle).not.toBeChecked()
+  expect(request.mock.calls.map(([config]) => config.url)).toEqual([
+    '/api/mcp/personal/private',
+  ])
 })
 
 const consentTicket = 'a'.repeat(43)
