@@ -144,7 +144,7 @@ test.each(['ab12cd34', '23456723', '01234567'])(
   }
 )
 
-test('a partial OAuth upgrade offers a manual retry without checking or reconnecting', async () => {
+test('a legacy callback leaves the market connection usable with only the existing removal action', async () => {
   const server = {
     ...market,
     id: 'ab12cd34',
@@ -152,22 +152,24 @@ test('a partial OAuth upgrade offers a manual retry without checking or reconnec
     authorization_status: 'authorized',
     has_connection: true,
     scope_upgrade_required: true,
-    check_status: 'error',
-    check_error: 'authorization',
+    check_status: 'ok',
   }
   vi.spyOn(api, 'get').mockResolvedValue({
     data: { success: true, data: { items: [server], total: 1, mine_total: 1 } },
   })
   const request = vi.spyOn(api, 'request')
   await renderMarketplace('mine', '&oauth=partial&server=ab12cd34')
-  expect(await screen.findByRole('alert')).toHaveTextContent(
-    'Some permissions were not granted. Your existing MCP connection is unchanged.'
-  )
-  expect(await screen.findByRole('switch')).toBeChecked()
-  expect(screen.getByText('Additional permissions required')).toBeVisible()
+  const row = within(await screen.findByRole('article', { name: market.name }))
+  expect(row.getByRole('switch')).toBeChecked()
+  expect(row.getByText('Healthy')).toBeVisible()
   expect(
-    screen.getByRole('button', { name: 'Grant more access' })
+    row.getByRole('button', { name: `Remove ${market.name}` })
   ).toBeEnabled()
+  expect(
+    row.queryByRole('button', { name: 'Grant more access' })
+  ).not.toBeInTheDocument()
+  expect(row.queryByRole('button', { name: 'Reset' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   expect(request).not.toHaveBeenCalled()
 })
 

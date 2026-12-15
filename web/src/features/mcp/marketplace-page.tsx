@@ -88,7 +88,7 @@ function MarketplaceCatalog() {
   const navigate = useNavigate()
   const params = useSearch({ strict: false }) as {
     tab?: 'marketplace' | 'mine'
-    oauth?: 'success' | 'partial' | 'failed'
+    oauth?: 'success' | 'failed'
     server?: string
   }
   const tab = params.tab ?? 'marketplace'
@@ -200,10 +200,6 @@ function MarketplaceCatalog() {
   let oauthMessage: string | undefined
   if (params.oauth === 'success') {
     oauthMessage = t('MCP authorization completed.')
-  } else if (params.oauth === 'partial') {
-    oauthMessage = t(
-      'Some permissions were not granted. Your existing MCP connection is unchanged.'
-    )
   } else if (params.oauth === 'failed') {
     oauthMessage = t('MCP authorization failed or expired. Please reconnect.')
   }

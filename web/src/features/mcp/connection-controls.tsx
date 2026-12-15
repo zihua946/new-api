@@ -35,17 +35,6 @@ export function MCPConnectionControls(props: {
   const { t } = useTranslation()
   return (
     <div className='flex flex-wrap items-center justify-end gap-3'>
-      {props.server.scope_upgrade_required &&
-        props.server.status === 'connected' && (
-          <Button
-            size='sm'
-            className='rounded-full'
-            disabled={props.pending || !props.server.enabled}
-            onClick={() => props.onToggle(true)}
-          >
-            {t('Grant more access')}
-          </Button>
-        )}
       {(props.showReset ?? props.server.has_connection) && (
         <Button
           variant='secondary'

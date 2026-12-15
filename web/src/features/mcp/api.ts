@@ -49,7 +49,6 @@ export interface MCPServer {
   timeout?: number
   revision?: string
   has_connection?: boolean
-  scope_upgrade_required?: boolean
   has_headers: boolean
   has_client: boolean
 }

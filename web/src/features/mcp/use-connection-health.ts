@@ -51,17 +51,6 @@ export function useConnectionHealth(server: MCPServer): ConnectionHealth {
     return { variant: 'neutral', icon: CirclePause, label: t('Paused') }
   }
   if (
-    server.status === 'connected' &&
-    server.scope_upgrade_required &&
-    (server.check_status !== 'error' || server.check_error === 'authorization')
-  ) {
-    return {
-      variant: 'warning',
-      icon: KeyRound,
-      label: t('Additional permissions required'),
-    }
-  }
-  if (
     server.status === 'reauthorize' ||
     server.check_error === 'authorization'
   ) {

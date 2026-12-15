@@ -36,7 +36,7 @@ export const Route = createFileRoute('/_authenticated/mcp-marketplace/')({
       .pipe(z.string().regex(/^[a-z0-9]{8}$/))
       .optional()
       .catch(undefined),
-    oauth: z.enum(['success', 'partial', 'failed']).optional().catch(undefined),
+    oauth: z.enum(['success', 'failed']).optional().catch(undefined),
   }),
   component: () => <MCPPage admin={false} />,
 })
