@@ -231,9 +231,6 @@ function MarketplaceCatalog() {
         })
       }}
       onRemove={() => setConfirming({ server, action: 'remove' })}
-      onDeleteAuthorization={() =>
-        setConfirming({ server, action: 'deleteAuthorization' })
-      }
       onEdit={() => setEditing(server.id)}
       onDetails={() => setDetails(server.id)}
     />
@@ -458,6 +455,15 @@ function MarketplaceCatalog() {
           <ConnectionDetails
             server={detailServer}
             pending={pending}
+            onDeleteAuthorization={
+              tab === 'mine'
+                ? () =>
+                    setConfirming({
+                      server: detailServer,
+                      action: 'deleteAuthorization',
+                    })
+                : undefined
+            }
             checking={
               pending &&
               mutation.variables?.path ===

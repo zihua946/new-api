@@ -34,7 +34,6 @@ interface ServerCardProps {
   onAdd: () => void
   onToggle: (enabled: boolean) => void
   onRemove: () => void
-  onDeleteAuthorization: () => void
   onEdit: () => void
   onDetails: () => void
 }
@@ -130,7 +129,6 @@ export function ServerCard(props: ServerCardProps) {
               server={props.server}
               pending={props.pending}
               onToggle={props.onToggle}
-              onDeleteAuthorization={props.onDeleteAuthorization}
             >
               {personal && (
                 <Button

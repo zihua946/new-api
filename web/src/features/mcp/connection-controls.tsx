@@ -19,7 +19,6 @@ For commercial licensing, please contact support@quantumnous.com
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 
 import type { MCPServer } from './api'
@@ -28,24 +27,11 @@ export function MCPConnectionControls(props: {
   server: MCPServer
   pending: boolean
   onToggle: (enabled: boolean) => void
-  onDeleteAuthorization: () => void
   children?: ReactNode
 }) {
   const { t } = useTranslation()
   return (
     <div className='flex flex-wrap items-center justify-end gap-3'>
-      {(props.server.authorization_status === 'authorized' ||
-        props.server.authorization_status === 'reauthorize') && (
-        <Button
-          variant='secondary'
-          size='sm'
-          className='rounded-full'
-          disabled={props.pending}
-          onClick={props.onDeleteAuthorization}
-        >
-          {t('Delete authorization')}
-        </Button>
-      )}
       {props.children}
       <Switch
         aria-label={`${t('Connect')}: ${props.server.name}`}

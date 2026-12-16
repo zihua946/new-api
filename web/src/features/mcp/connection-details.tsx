@@ -34,6 +34,7 @@ export function ConnectionDetails(props: {
   server: MCPServer
   onClose: () => void
   onCheck?: () => void
+  onDeleteAuthorization?: () => void
   pending?: boolean
   checking?: boolean
 }) {
@@ -60,6 +61,20 @@ export function ConnectionDetails(props: {
       }}
       title={props.server.name}
       description={props.server.description}
+      footer={
+        props.onDeleteAuthorization &&
+        (props.server.authorization_status === 'authorized' ||
+          props.server.authorization_status === 'reauthorize') && (
+          <Button
+            variant='destructive'
+            size='sm'
+            disabled={props.pending}
+            onClick={props.onDeleteAuthorization}
+          >
+            {t('Delete authorization')}
+          </Button>
+        )
+      }
     >
       <div className='flex flex-col gap-4'>
         <dl className='grid grid-cols-2 gap-3 text-sm'>

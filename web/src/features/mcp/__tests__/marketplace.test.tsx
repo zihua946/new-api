@@ -164,9 +164,10 @@ test('a failed check on an authorized server does not request new authorization'
   expect(
     row.queryByText('Authorization required again')
   ).not.toBeInTheDocument()
+  expect(row.getByRole('button', { name: 'Remove Market tools' })).toBeEnabled()
   expect(
-    row.getByRole('button', { name: 'Delete authorization' })
-  ).toBeEnabled()
+    row.queryByRole('button', { name: 'Delete authorization' })
+  ).not.toBeInTheDocument()
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   expect(request).not.toHaveBeenCalled()
 })
@@ -279,7 +280,7 @@ test('the market connection dot follows the switch even when a paused grant and 
 })
 
 test.each(['personal', 'marketplace'])(
-  'deleting %s authorization preserves the server until the user connects again',
+  'the %s row offers only the removal icon and details allow deleting just the authorization',
   async (source) => {
     const user = userEvent.setup()
     let deleted = false
@@ -308,9 +309,19 @@ test.each(['personal', 'marketplace'])(
     const row = within(
       await screen.findByRole('article', { name: market.name })
     )
-    expect(row.queryByRole('button', { name: 'Reset' })).not.toBeInTheDocument()
-    const remove = row.getByRole('button', { name: 'Delete authorization' })
-    await user.click(remove)
+    expect(
+      row.getByRole('button', { name: 'Remove Market tools' })
+    ).toHaveTextContent(/^$/)
+    expect(
+      row.queryByRole('button', { name: 'Delete authorization' })
+    ).not.toBeInTheDocument()
+    await user.click(row.getByRole('button', { name: market.name }))
+    const details = within(
+      await screen.findByRole('dialog', { name: market.name })
+    )
+    const remove = details.getByRole('button', { name: 'Delete authorization' })
+    remove.focus()
+    await user.keyboard('{Enter}')
     await user.click(await screen.findByRole('button', { name: 'Cancel' }))
     expect(request).not.toHaveBeenCalled()
     await user.click(remove)
@@ -320,7 +331,7 @@ test.each(['personal', 'marketplace'])(
       })
     )
     await user.click(dialog.getByRole('button', { name: 'Delete' }))
-    await row.findByText('Not connected')
+    expect(await details.findByText('Not authorized')).toBeVisible()
     expect(request).toHaveBeenCalledOnce()
     expect(request).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -329,8 +340,13 @@ test.each(['personal', 'marketplace'])(
       })
     )
     expect(
-      row.queryByRole('button', { name: 'Delete authorization' })
+      details.queryByRole('button', { name: 'Delete authorization' })
     ).not.toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    )
+    expect(row.getByText('Not connected')).toBeVisible()
     await user.click(row.getByRole('switch'))
     await waitFor(() =>
       expect(request).toHaveBeenLastCalledWith(
@@ -842,6 +858,9 @@ test('a failed health check keeps the switch on and a manual check updates detai
   await user.keyboard('{Enter}')
   expect(
     await dialog.findByRole('button', { name: 'Checking connection…' })
+  ).toBeDisabled()
+  expect(
+    dialog.getByRole('button', { name: 'Delete authorization' })
   ).toBeDisabled()
   finish()
   expect(await dialog.findByText('Healthy')).toBeVisible()

@@ -183,10 +183,9 @@ test('an empty import disables submission and presents an accessible editor', ()
   ).toBeVisible()
 })
 
-test('the connection switch pauses without deleting authorization, resumes saved credentials and disables pending actions', async () => {
+test('the connection switch pauses and resumes saved credentials and is disabled while pending', async () => {
   const user = userEvent.setup()
   const onToggle = vi.fn()
-  const onDeleteAuthorization = vi.fn()
   const server = {
     id: 'server',
     name: 'Credit',
@@ -204,43 +203,30 @@ test('the connection switch pauses without deleting authorization, resumes saved
       server={server}
       pending={false}
       onToggle={onToggle}
-      onDeleteAuthorization={onDeleteAuthorization}
     />
   )
   const toggle = screen.getByRole('switch', { name: 'Connect: Credit' })
   expect(toggle).toBeChecked()
   await user.click(toggle)
   expect(onToggle).toHaveBeenLastCalledWith(false)
-  expect(onDeleteAuthorization).not.toHaveBeenCalled()
   rerender(
     <MCPConnectionControls
       server={{ ...server, status: 'paused' }}
       pending={false}
       onToggle={onToggle}
-      onDeleteAuthorization={onDeleteAuthorization}
     />
   )
   expect(toggle).not.toBeChecked()
   toggle.focus()
   await user.keyboard(' ')
   expect(onToggle).toHaveBeenLastCalledWith(true)
-  await user.click(screen.getByRole('button', { name: 'Delete authorization' }))
-  expect(onDeleteAuthorization).toHaveBeenCalledOnce()
   rerender(
-    <MCPConnectionControls
-      server={server}
-      pending
-      onToggle={onToggle}
-      onDeleteAuthorization={onDeleteAuthorization}
-    />
+    <MCPConnectionControls server={server} pending onToggle={onToggle} />
   )
   expect(toggle).toHaveAttribute('aria-disabled', 'true')
   onToggle.mockClear()
   await user.click(toggle)
   expect(onToggle).not.toHaveBeenCalled()
-  expect(
-    screen.getByRole('button', { name: 'Delete authorization' })
-  ).toBeDisabled()
 })
 
 test('a server without a saved connection offers a switch but no authorization deletion', () => {
@@ -259,7 +245,6 @@ test('a server without a saved connection offers a switch but no authorization d
       }}
       pending={false}
       onToggle={vi.fn()}
-      onDeleteAuthorization={vi.fn()}
     />
   )
   expect(screen.getByRole('switch', { name: 'Connect: New' })).not.toBeChecked()
@@ -401,7 +386,6 @@ test('personal cards expose edit and removal while market cards offer membership
   const user = userEvent.setup()
   const onEdit = vi.fn()
   const onRemove = vi.fn()
-  const onDeleteAuthorization = vi.fn()
   const props = {
     server: {
       id: 'personal',
@@ -424,7 +408,6 @@ test('personal cards expose edit and removal while market cards offer membership
     onDetails: vi.fn(),
     onEdit,
     onRemove,
-    onDeleteAuthorization,
   }
   const { rerender } = render(<ServerCard {...props} />)
   expect(screen.getByRole('img', { name: 'Not connected' })).toHaveClass(
@@ -536,6 +519,7 @@ test('read-only details allow copying the gateway URL and omit connection action
         type: 'streamable-http',
         enabled: true,
         status: 'connected',
+        authorization_status: 'authorized',
         has_connection: true,
         has_headers: true,
         has_client: false,
@@ -547,6 +531,9 @@ test('read-only details allow copying the gateway URL and omit connection action
     />
   )
   expect(screen.queryByText('Copy configuration')).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Delete authorization' })
+  ).not.toBeInTheDocument()
   expect(
     screen.queryByRole('button', { name: 'Check connection' })
   ).not.toBeInTheDocument()
