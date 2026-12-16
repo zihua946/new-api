@@ -94,13 +94,8 @@ func GetMCPServerForUser(id string, userID int) (*MCPServer, error) {
 	return &server, err
 }
 
-// Adding a membership never clears an existing grant or changes its enabled state.
-func AddMCPConnection(userID int, serverID string) (*MCPUserConnection, error) {
-	_, row, err := EnsureMCPConnection(userID, serverID, "")
-	return row, err
-}
-
-// EnsureMCPConnection returns the server checked under the membership lock.
+// EnsureMCPConnection adds a membership without changing an existing grant or
+// enabled state and returns the server checked under the membership lock.
 // A delegated consent must still match its server before we add a membership.
 func EnsureMCPConnection(userID int, serverID, expectedRevision string) (*MCPServer, *MCPUserConnection, error) {
 	var server MCPServer

@@ -52,7 +52,7 @@ export function useConnectionHealth(server: MCPServer): ConnectionHealth {
   }
   if (
     server.status === 'reauthorize' ||
-    server.check_error === 'authorization'
+    (server.status === 'disconnected' && server.check_error === 'authorization')
   ) {
     return {
       variant: 'warning',

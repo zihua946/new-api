@@ -125,10 +125,7 @@ func serverView(server *model.MCPServer, row *model.MCPUserConnection, base stri
 	}
 	if row != nil {
 		view.HasConnection = true
-		// Older versions recorded a tool's request for more permissions as a
-		// failed health check even when the connection still had a valid grant.
-		obsoleteCheck := row.CheckError == "authorization" && row.GrantCipher != ""
-		if row.CheckedAt > 0 && row.ServerRevision == server.Revision && !obsoleteCheck {
+		if row.CheckedAt > 0 && row.ServerRevision == server.Revision {
 			view.CheckedAt, view.CheckDurationMS = row.CheckedAt, row.CheckDurationMS
 			view.CheckStatus = "ok"
 			if row.CheckError != "" {

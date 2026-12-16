@@ -175,17 +175,13 @@ func enableApprovedConnection(row *model.MCPUserConnection) error {
 	return model.UpdateMCPConnection(row, map[string]any{"enabled": true, "revision": uuid.NewString()})
 }
 
-func StartConnection(ctx context.Context, serverID string, identity model.AuthSessionIdentity) (*ConnectResult, error) {
-	return startConnection(ctx, serverID, identity, nil, false)
-}
-
 // StartDashboardConnection completes the dashboard's automatic check in the
 // discovery session when possible. OAuth callbacks and resumes check separately.
 func StartDashboardConnection(ctx context.Context, serverID string, identity model.AuthSessionIdentity) (*ConnectResult, error) {
-	return startConnection(ctx, serverID, identity, nil, true)
+	return startConnection(ctx, serverID, identity, nil)
 }
 
-func startConnection(ctx context.Context, serverID string, identity model.AuthSessionIdentity, integration *IntegrationRequest, check bool) (*ConnectResult, error) {
+func startConnection(ctx context.Context, serverID string, identity model.AuthSessionIdentity, integration *IntegrationRequest) (*ConnectResult, error) {
 	if _, _, err := service.ValidateLoginSession(identity); err != nil {
 		return nil, err
 	}
@@ -295,7 +291,7 @@ func startConnection(ctx context.Context, serverID string, identity model.AuthSe
 	}
 	row.Revision, row.GrantCipher, row.RefreshClaim = revision, "", ""
 	if !oauthRequired {
-		if check && server.AuthMode == "auto" {
+		if integration == nil && server.AuthMode == "auto" {
 			err = recordCheck(ctx, identity, server, row, start, probe.check(probeCtx))
 			return &ConnectResult{Checked: true}, err
 		}
@@ -380,8 +376,8 @@ func CompleteConnection(ctx context.Context, serverID, state, cookie, code, issu
 	if oauthError != "" || code == "" {
 		return result, fail(400, "MCP authorization was not completed.")
 	}
-	// Old browser flows can share the revision of a now-active grant. Only
-	// a pending initial authorization may exchange a code.
+	// Only a pending authorization may exchange a code. A callback must
+	// never overwrite an active grant, even during a refresh.
 	server, current, err := model.GetMCPGatewayConnection(ctx, stored.UserId, serverID)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return result, DatabaseUnavailable()

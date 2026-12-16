@@ -295,7 +295,7 @@ func MCPMembership(c *gin.Context) {
 		if c.Request.Method == http.MethodDelete {
 			err = model.RemoveMCPConnection(c.GetInt("id"), server.ID)
 		} else {
-			_, err = model.AddMCPConnection(c.GetInt("id"), server.ID)
+			_, _, err = model.EnsureMCPConnection(c.GetInt("id"), server.ID, "")
 		}
 	}
 	mcpAudit(c, c.GetInt("id"), "mcp.connection.change", err == nil)
