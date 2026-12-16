@@ -29,13 +29,6 @@ export const Route = createFileRoute('/_authenticated/mcp-marketplace/')({
       .optional()
       .catch(undefined),
     tab: z.enum(['marketplace', 'mine']).optional().catch(undefined),
-    // TanStack Router JSON-parses numeric query values before validation.
-    server: z
-      .union([z.string(), z.number().int()])
-      .transform(String)
-      .pipe(z.string().regex(/^[a-z0-9]{8}$/))
-      .optional()
-      .catch(undefined),
     oauth: z.enum(['success', 'failed']).optional().catch(undefined),
   }),
   component: () => <MCPPage admin={false} />,

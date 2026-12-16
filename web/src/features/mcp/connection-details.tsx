@@ -128,7 +128,6 @@ export function ConnectionDetails(props: {
                 </Button>
               )}
           </div>
-          {health.reason && <p>{health.reason}</p>}
           {!!props.server.checked_at && (
             <div className='text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1 text-xs'>
               <span>{t('Last check time')}</span>

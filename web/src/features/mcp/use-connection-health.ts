@@ -22,8 +22,6 @@ import {
   CirclePause,
   CircleX,
   KeyRound,
-  Timer,
-  TriangleAlert,
   Unplug,
   type LucideIcon,
 } from 'lucide-react'
@@ -37,7 +35,6 @@ interface ConnectionHealth {
   variant: Extract<StatusVariant, 'neutral' | 'success' | 'warning' | 'danger'>
   icon: LucideIcon
   label: string
-  reason?: string
 }
 
 // The switch controls access. A failed probe must remain visible while access
@@ -61,57 +58,7 @@ export function useConnectionHealth(server: MCPServer): ConnectionHealth {
     }
   }
   if (server.check_status === 'error') {
-    switch (server.check_error) {
-      case 'timeout':
-        return {
-          variant: 'warning',
-          icon: Timer,
-          label: t('Check timed out'),
-          reason: t('MCP upstream request timed out.'),
-        }
-      case 'rate_limited':
-        return {
-          variant: 'warning',
-          icon: TriangleAlert,
-          label: t('Rate limited'),
-          reason: t('Too many requests'),
-        }
-      case 'upstream':
-        return {
-          variant: 'warning',
-          icon: TriangleAlert,
-          label: t('Upstream unavailable'),
-          reason: t('MCP upstream request failed.'),
-        }
-      case 'unsupported_version':
-        return {
-          variant: 'danger',
-          icon: CircleX,
-          label: t('Check failed'),
-          reason: t('Unsupported MCP protocol version.'),
-        }
-      case 'protocol':
-        return {
-          variant: 'danger',
-          icon: CircleX,
-          label: t('Check failed'),
-          reason: t('Invalid MCP protocol response.'),
-        }
-      case 'access_denied':
-        return {
-          variant: 'danger',
-          icon: CircleX,
-          label: t('Check failed'),
-          reason: t('MCP upstream access denied.'),
-        }
-      default:
-        return {
-          variant: 'danger',
-          icon: CircleX,
-          label: t('Check failed'),
-          reason: t('MCP connection check failed.'),
-        }
-    }
+    return { variant: 'danger', icon: CircleX, label: t('Check failed') }
   }
   if (server.status === 'disconnected') {
     return { variant: 'neutral', icon: Unplug, label: t('Not connected') }

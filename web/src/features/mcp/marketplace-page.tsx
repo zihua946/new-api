@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useSearch } from '@tanstack/react-router'
 import { RefreshCw, Search } from 'lucide-react'
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -69,9 +69,7 @@ interface MutationInput {
   path: string
   body?: string
   verify?: boolean
-  connectID?: string
   connectSaved?: boolean
-  checkID?: string
   enterMine?: boolean
 }
 
@@ -89,7 +87,6 @@ function MarketplaceCatalog() {
   const params = useSearch({ strict: false }) as {
     tab?: 'marketplace' | 'mine'
     oauth?: 'success' | 'failed'
-    server?: string
   }
   const tab = params.tab ?? 'marketplace'
   const verification = useSecureVerification()
@@ -105,7 +102,6 @@ function MarketplaceCatalog() {
     action: 'remove' | 'deleteAuthorization'
   } | null>(null)
   const [details, setDetails] = useState<string | null>(null)
-  const checkedCallback = useRef<string | null>(null)
   const enabled = status?.mcp_enabled === true
   const query = useQuery({
     queryKey: ['mcp', 'catalog', userID, tab, page, filter],
@@ -127,51 +123,42 @@ function MarketplaceCatalog() {
         if (!verified) return
         proof = verified.proof_token
       }
+      let enterMine = input.enterMine
+      let redirect: string | undefined
       try {
         let result = await mutateServer(input.method, input.path, body, proof)
         setEditing(null)
         setImporting(false)
         setConfirming(null)
-        if (input.enterMine) {
-          setPage(1)
-          await navigate({ to: '/mcp-marketplace', search: { tab: 'mine' } })
-        }
-        let connectID = input.connectID
         if (input.connectSaved) {
-          connectID =
+          enterMine = true
+          const id =
             result.id ?? (result.ids?.length === 1 ? result.ids[0] : undefined)
+          if (id) {
+            result = await mutateServer(
+              'POST',
+              `/api/mcp/connections/${id}`,
+              '{}'
+            )
+          }
         }
-        // Show saved membership before starting the next network operation.
-        if (connectID || (input.checkID && !result.checked)) {
-          await queryClient.invalidateQueries({
-            queryKey: ['mcp', 'catalog', userID],
-          })
-        }
-        if (connectID) {
-          result = await mutateServer(
-            'POST',
-            `/api/mcp/connections/${connectID}`,
-            '{}'
-          )
-        }
-        if (result.authorization_url) {
-          window.location.assign(result.authorization_url)
-          return
-        }
-        const checkID = connectID ?? input.checkID
-        if (checkID && !result.checked) {
-          await mutateServer(
-            'POST',
-            `/api/mcp/connections/${checkID}/check`,
-            '{}'
-          )
-        }
+        redirect = result.authorization_url
       } finally {
-        // Failed connection/check requests can still change persisted status.
+        // Discovery can fail after saving the membership. Refresh only the
+        // destination page, and let the callback load it after an OAuth redirect.
+        const changePage = enterMine && (tab !== 'mine' || page !== 1)
         await queryClient.invalidateQueries({
           queryKey: ['mcp', 'catalog', userID],
+          refetchType: redirect || changePage ? 'none' : 'active',
         })
+        if (changePage && !redirect) {
+          setPage(1)
+          if (tab !== 'mine') {
+            await navigate({ to: '/mcp-marketplace', search: { tab: 'mine' } })
+          }
+        }
       }
+      if (redirect) window.location.assign(redirect)
     },
   })
   const perform = async (input: MutationInput) => {
@@ -181,21 +168,6 @@ function MarketplaceCatalog() {
       handleServerError(error)
     }
   }
-  const mutate = mutation.mutate
-  useEffect(() => {
-    if (
-      enabled &&
-      params.oauth === 'success' &&
-      params.server &&
-      checkedCallback.current !== params.server
-    ) {
-      checkedCallback.current = params.server
-      mutate({
-        method: 'POST',
-        path: `/api/mcp/connections/${params.server}/check`,
-      })
-    }
-  }, [enabled, params.oauth, params.server, mutate])
   const pending = mutation.isPending
   let oauthMessage: string | undefined
   if (params.oauth === 'success') {
@@ -216,8 +188,7 @@ function MarketplaceCatalog() {
       onAdd={() =>
         mutation.mutate({
           method: 'POST',
-          path: `/api/mcp/subscriptions/${server.id}`,
-          connectID: server.id,
+          path: `/api/mcp/connections/${server.id}`,
           enterMine: true,
         })
       }
@@ -227,7 +198,6 @@ function MarketplaceCatalog() {
           method: connect ? 'POST' : 'PUT',
           path: `/api/mcp/connections/${server.id}`,
           body: connect ? undefined : JSON.stringify({ enabled }),
-          checkID: enabled ? server.id : undefined,
         })
       }}
       onRemove={() => setConfirming({ server, action: 'remove' })}
@@ -412,7 +382,6 @@ function MarketplaceCatalog() {
                   path: '/api/mcp/personal',
                   body: JSON.stringify(value),
                   connectSaved: true,
-                  enterMine: true,
                 })
               }
             />
@@ -429,7 +398,6 @@ function MarketplaceCatalog() {
                   path: `/api/mcp/personal/${editing}`,
                   body: JSON.stringify(value),
                   verify: true,
-                  enterMine: true,
                 })
               }
             />
@@ -445,7 +413,6 @@ function MarketplaceCatalog() {
                   path: '/api/mcp/personal/import',
                   body,
                   connectSaved: true,
-                  enterMine: true,
                 })
               }
             />
@@ -470,7 +437,7 @@ function MarketplaceCatalog() {
                 `/api/mcp/connections/${detailServer.id}/check`
             }
             onCheck={() =>
-              mutate({
+              mutation.mutate({
                 method: 'POST',
                 path: `/api/mcp/connections/${detailServer.id}/check`,
               })

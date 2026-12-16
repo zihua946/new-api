@@ -307,13 +307,14 @@ export function ServerDialog(props: ServerDialogProps) {
               aria-invalid={Boolean(errors.url)}
               disabled={props.pending}
             />
-            {urlChanged && props.server?.has_headers && (
-              <FieldDescription>
-                {t(
-                  'Changing the server URL clears saved headers. Enter headers for the new address if needed.'
-                )}
-              </FieldDescription>
-            )}
+            {urlChanged &&
+              Object.keys(props.server?.headers ?? {}).length > 0 && (
+                <FieldDescription>
+                  {t(
+                    'Changing the server URL clears saved headers. Enter headers for the new address if needed.'
+                  )}
+                </FieldDescription>
+              )}
             {errors.url?.message && (
               <FieldDescription role='alert'>
                 {t(errors.url.message)}

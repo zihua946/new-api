@@ -69,11 +69,6 @@ func MCPList(c *gin.Context) {
 		mcpError(c, err)
 		return
 	}
-	if _, ok := c.Get(integrationIdentityKey); ok {
-		for i := range result.Items {
-			result.Items[i].URL = ""
-		}
-	}
 	common.ApiSuccess(c, result)
 }
 
@@ -270,7 +265,7 @@ func MCPOAuthCallback(c *gin.Context) {
 			return
 		}
 	}
-	c.Redirect(http.StatusSeeOther, base+"/mcp-marketplace?tab=mine&oauth="+result+"&server="+c.Param("id"))
+	c.Redirect(http.StatusSeeOther, base+"/mcp-marketplace?tab=mine&oauth="+result)
 }
 
 func MCPServerDetails(c *gin.Context) {

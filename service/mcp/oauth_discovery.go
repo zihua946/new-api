@@ -24,13 +24,6 @@ type OAuthClient struct {
 	Registered bool   `json:"registered,omitempty"`
 }
 
-// Validate management credentials on receipt, but never persist them.
-type registrationResponse struct {
-	OAuthClient
-	RegistrationURI   string `json:"registration_client_uri,omitempty"`
-	RegistrationToken string `json:"registration_access_token,omitempty"`
-}
-
 type OAuthMetadata struct {
 	Issuer         string   `json:"issuer"`
 	Authorization  string   `json:"authorization_endpoint"`
@@ -277,32 +270,6 @@ func ClientMetadata(serverID string) (map[string]any, error) {
 
 var registrations singleflight.Group
 
-// Client management credentials must only be sent to the registration origin.
-func validateClientManagement(client *registrationResponse, registration string) error {
-	if client.RegistrationURI == "" && client.RegistrationToken == "" {
-		return nil
-	}
-
-	origin, originErr := endpoint(registration)
-	target, err := url.Parse(client.RegistrationURI)
-	if err != nil || originErr != nil {
-		return fail(502, "Invalid MCP OAuth registration response.")
-	}
-	// Some authorization servers sit behind TLS termination and advertise their
-	// internal scheme. Upgrade only the exact registration authority; never send
-	// a management token over HTTP or rely on an HTTP redirect in production.
-	if target.Scheme == "http" && origin.Scheme == "https" && strings.EqualFold(target.Host, origin.Host) {
-		target.Scheme = "https"
-	}
-	target, err = endpoint(target.String())
-	if err != nil || target.Scheme != origin.Scheme || !strings.EqualFold(target.Host, origin.Host) ||
-		client.RegistrationToken == "" || len(client.RegistrationToken) > 8192 || strings.ContainsAny(client.RegistrationToken, " \r\n\t") {
-		return fail(502, "Invalid MCP OAuth registration response.")
-	}
-	client.RegistrationURI = target.String()
-	return nil
-}
-
 // Invalidate only gateway-managed clients explicitly rejected by the token
 // endpoint. The revision and identity checks protect a replacement registration
 // from late failures. Manual client credentials require administrator repair.
@@ -407,7 +374,8 @@ func oauthClient(ctx context.Context, server *model.MCPServer, meta *discovery) 
 			if err != nil {
 				return "", err
 			}
-			var registered registrationResponse
+			// Only keep client credentials. Registration management is never used.
+			var registered OAuthClient
 			err = requestJSON(ctx, http.MethodPost, meta.Registration, bytes.NewReader(data), http.Header{"Content-Type": {"application/json"}}, &registered)
 			if err != nil {
 				var failure *Failure
@@ -420,11 +388,7 @@ func oauthClient(ctx context.Context, server *model.MCPServer, meta *discovery) 
 				return "", fail(502, "Invalid MCP OAuth registration response.")
 			}
 			registered.Issuer, registered.Method, registered.Registered = meta.Issuer, method, true
-
-			if err := validateClientManagement(&registered, meta.Registration); err != nil {
-				return "", err
-			}
-			client = &registered.OAuthClient
+			client = &registered
 			return seal(client, "client:"+server.ID)
 		})
 		if err != nil {

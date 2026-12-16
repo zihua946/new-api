@@ -48,7 +48,6 @@ export interface MCPServer {
   timeout?: number
   revision?: string
   has_connection?: boolean
-  has_headers: boolean
 }
 
 export interface MCPPage {
@@ -87,7 +86,6 @@ export async function mutateServer(
   body: string,
   proof?: string
 ): Promise<{
-  checked?: boolean
   authorization_url?: string
   id?: string
   ids?: string[]

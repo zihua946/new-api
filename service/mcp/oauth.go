@@ -90,10 +90,9 @@ type oauthFlow struct {
 }
 
 type ConnectResult struct {
-	Checked bool   `json:"checked,omitempty"`
-	URL     string `json:"authorization_url,omitempty"`
-	State   string `json:"-"`
-	Cookie  string `json:"-"`
+	URL    string `json:"authorization_url,omitempty"`
+	State  string `json:"-"`
+	Cookie string `json:"-"`
 }
 
 func CookieName(state string) string {
@@ -175,8 +174,7 @@ func enableApprovedConnection(row *model.MCPUserConnection) error {
 	return model.UpdateMCPConnection(row, map[string]any{"enabled": true, "revision": uuid.NewString()})
 }
 
-// StartDashboardConnection completes the dashboard's automatic check in the
-// discovery session when possible. OAuth callbacks and resumes check separately.
+// StartDashboardConnection discovers the required authorization without listing tools.
 func StartDashboardConnection(ctx context.Context, serverID string, identity model.AuthSessionIdentity) (*ConnectResult, error) {
 	return startConnection(ctx, serverID, identity, nil)
 }
@@ -289,12 +287,7 @@ func startConnection(ctx context.Context, serverID string, identity model.AuthSe
 	if err = model.UpdateMCPConnection(row, updates); err != nil {
 		return nil, err
 	}
-	row.Revision, row.GrantCipher, row.RefreshClaim = revision, "", ""
 	if !oauthRequired {
-		if integration == nil && server.AuthMode == "auto" {
-			_, err = recordCheck(ctx, identity, server, row, start, probe.check(probeCtx), false)
-			return &ConnectResult{Checked: true}, err
-		}
 		return &ConnectResult{}, nil
 	}
 	verifier := oauth2.GenerateVerifier()
@@ -305,7 +298,7 @@ func startConnection(ctx context.Context, serverID string, identity model.AuthSe
 	cookie := base64.RawURLEncoding.EncodeToString(cookieBytes)
 	hash := sha256.Sum256([]byte(cookie))
 	flow := oauthFlow{
-		Integration: integration, ConnectionRevision: row.Revision, ServerRevision: row.ServerRevision,
+		Integration: integration, ConnectionRevision: revision, ServerRevision: row.ServerRevision,
 		Authorization: identity, Client: *client, Verifier: verifier, CookieHash: base64.RawURLEncoding.EncodeToString(hash[:]),
 		Meta: callbackMetadata{
 			tokenTarget: tokenTarget{Token: meta.Token, Resource: meta.Resource},

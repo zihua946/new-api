@@ -10,8 +10,6 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const integrationIdentityKey = "mcp_integration_identity"
-
 func RequireMCPIntegration(c *gin.Context) {
 	identity, err := mcpsvc.AuthenticateIntegration(c)
 	if err != nil {
@@ -19,7 +17,6 @@ func RequireMCPIntegration(c *gin.Context) {
 		c.Abort()
 		return
 	}
-	c.Set(integrationIdentityKey, identity)
 	c.Set("id", identity.UserID)
 	c.Set("mcp_app_id", mcpsvc.IntegrationApp)
 	c.Next()

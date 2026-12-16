@@ -48,7 +48,6 @@ type ServerView struct {
 	Timeout             int               `json:"timeout,omitempty"`
 	Enabled             bool              `json:"enabled"`
 	Revision            string            `json:"revision,omitempty"`
-	HasHeaders          bool              `json:"has_headers"`
 	HasConnection       bool              `json:"has_connection"`
 }
 
@@ -64,22 +63,26 @@ func ListServers(userID int, scope string, page int, search string) (*ServerPage
 		return nil, err
 	}
 	query := model.DB.Model(&model.MCPServer{})
-	membership := model.DB.Model(&model.MCPUserConnection{}).Select("server_id").Where("user_id = ?", userID)
-	mine := model.DB.Model(&model.MCPServer{}).Where("id IN (?) AND (owner_user_id = 0 OR owner_user_id = ?)", membership, userID)
-	switch scope {
-	case "mine":
-		query = mine.Session(&gorm.Session{})
-	case "admin":
+	result := &ServerPage{Items: []ServerView{}}
+	columns := []string{"id", "owner_user_id", "name", "description", "gateway_path", "enabled", "revision", "edit_revision"}
+	if scope == "admin" {
 		query = query.Where("owner_user_id = 0")
-	default:
-		query = query.Where("owner_user_id = 0 AND enabled = ?", true)
+		columns = append(columns, "url")
+	} else {
+		columns = append(columns, "auth_mode")
+		membership := model.DB.Model(&model.MCPUserConnection{}).Select("server_id").Where("user_id = ?", userID)
+		mine := model.DB.Model(&model.MCPServer{}).Where("id IN (?) AND (owner_user_id = 0 OR owner_user_id = ?)", membership, userID)
+		if err = mine.Session(&gorm.Session{}).Count(&result.MineTotal).Error; err != nil {
+			return nil, DatabaseUnavailable()
+		}
+		if scope == "mine" {
+			query = mine
+		} else {
+			query = query.Where("owner_user_id = 0 AND enabled = ?", true)
+		}
 	}
 	if search != "" {
 		query = query.Where("name LIKE ?", "%"+search+"%")
-	}
-	result := &ServerPage{Items: []ServerView{}}
-	if err = mine.Count(&result.MineTotal).Error; err != nil {
-		return nil, DatabaseUnavailable()
 	}
 	if scope == "mine" && search == "" {
 		result.Total = result.MineTotal
@@ -87,28 +90,32 @@ func ListServers(userID int, scope string, page int, search string) (*ServerPage
 		return nil, DatabaseUnavailable()
 	}
 	var servers []model.MCPServer
-	if err = query.Order("owner_user_id DESC, created_at DESC, id").Offset((page - 1) * 50).Limit(50).Find(&servers).Error; err != nil {
+	if err = query.Select(columns).Order("owner_user_id DESC, created_at DESC, id").Offset((page - 1) * 50).Limit(50).Find(&servers).Error; err != nil {
 		return nil, DatabaseUnavailable()
 	}
-	ids := make([]string, 0, len(servers))
-	for _, server := range servers {
-		ids = append(ids, server.ID)
-	}
-	var connections []model.MCPUserConnection
-	if len(ids) > 0 && scope != "admin" {
-		if err = model.DB.Where("user_id = ? AND server_id IN ?", userID, ids).Find(&connections).Error; err != nil {
+	var byServer map[string]*model.MCPUserConnection
+	if scope != "admin" && len(servers) > 0 {
+		ids := make([]string, 0, len(servers))
+		for _, server := range servers {
+			ids = append(ids, server.ID)
+		}
+		var connections []model.MCPUserConnection
+		if err = model.DB.Select("id", "server_id", "server_revision", "enabled", "auth_status", "grant_cipher", "checked_at", "check_duration_ms", "check_error").
+			Where("user_id = ? AND server_id IN ?", userID, ids).Find(&connections).Error; err != nil {
 			return nil, DatabaseUnavailable()
 		}
-	}
-	byServer := make(map[string]*model.MCPUserConnection, len(connections))
-	for i := range connections {
-		byServer[connections[i].ServerID] = &connections[i]
+		byServer = make(map[string]*model.MCPUserConnection, len(connections))
+		for i := range connections {
+			byServer[connections[i].ServerID] = &connections[i]
+		}
 	}
 	for i := range servers {
 		view := serverView(&servers[i], byServer[servers[i].ID], base)
 		if scope == "admin" || servers[i].OwnerUserID == userID {
-			view.URL, view.AuthMode, view.Timeout, view.Revision = servers[i].URL, servers[i].AuthMode, servers[i].Timeout, servers[i].ManagementRevision()
-			view.HasHeaders = servers[i].HeadersCipher != ""
+			view.Revision = servers[i].ManagementRevision()
+		}
+		if scope == "admin" {
+			view.URL = servers[i].URL
 		}
 		result.Items = append(result.Items, view)
 	}
@@ -128,11 +135,9 @@ func serverView(server *model.MCPServer, row *model.MCPUserConnection, base stri
 			view.CheckStatus = "ok"
 			if row.CheckError != "" {
 				view.CheckStatus = "error"
-				switch row.CheckError {
-				case "timeout", "rate_limited", "upstream", "unsupported_version", "protocol", "access_denied", "authorization":
-					view.CheckError = row.CheckError
-				default:
-					view.CheckError = "failed"
+				view.CheckError = "failed"
+				if row.CheckError == "authorization" {
+					view.CheckError = "authorization"
 				}
 			}
 		}
@@ -168,7 +173,6 @@ func ServerDetails(id string, ownerID int) (*ServerView, error) {
 	}
 	view := serverView(server, nil, base)
 	view.URL, view.AuthMode, view.Timeout, view.Revision = server.URL, server.AuthMode, server.Timeout, server.ManagementRevision()
-	view.HasHeaders = server.HeadersCipher != ""
 	if server.HeadersCipher != "" {
 		var headers map[string]string
 		if err = open(server.HeadersCipher, "headers:"+server.ID, &headers); err != nil {

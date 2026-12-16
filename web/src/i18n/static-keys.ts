@@ -941,6 +941,8 @@ export const STATIC_I18N_KEYS = [
   'MCP integration authorization request',
   'MCP integration authorization cancelled',
   'MCP upstream access denied.',
+  'MCP upstream request failed.',
+  'MCP upstream request timed out.',
   // Audit detail labels for access token grants and account operations.
   '{{count}} permissions',
   '{{count}} permissions are no longer available',

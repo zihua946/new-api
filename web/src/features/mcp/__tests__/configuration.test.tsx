@@ -96,7 +96,6 @@ test.each([false, true])(
         status: 'disconnected' as const,
         revision: 'revision',
         gateway_url: 'https://gateway.example/mcp/server',
-        has_headers: true,
         headers: { Authorization: 'Bearer upstream-secret' },
       },
     }
@@ -180,7 +179,6 @@ test('the connection switch pauses and resumes saved credentials and is disabled
     type: 'streamable-http',
     gateway_url: 'https://gateway.example/mcp/server',
     enabled: true,
-    has_headers: false,
     has_connection: true,
     status: 'connected' as const,
     authorization_status: 'authorized' as const,
@@ -225,7 +223,6 @@ test('a server without a saved connection offers a switch but no authorization d
         type: 'streamable-http',
         gateway_url: 'https://gateway.example/mcp/new',
         enabled: true,
-        has_headers: false,
         status: 'disconnected',
         has_connection: false,
       }}
@@ -259,7 +256,6 @@ test('changing the upstream URL clears old credentials from the form, preview an
         enabled: true,
         status: 'connected',
         gateway_url: '/mcp/personal',
-        has_headers: true,
         headers: { Authorization: 'Bearer old-secret' },
       }}
     />
@@ -316,7 +312,6 @@ test('deleting the saved header submits an empty object and newly added rows rej
         enabled: true,
         status: 'connected',
         gateway_url: '/mcp/personal',
-        has_headers: true,
         headers: { Authorization: 'Bearer remove-me' },
       }}
     />
@@ -380,7 +375,6 @@ test('personal cards expose edit and removal while market cards offer membership
       status: 'disconnected' as const,
       authorization_status: 'unauthorized' as const,
       gateway_url: '/mcp/personal',
-      has_headers: false,
       has_connection: true,
     },
     market: false,
@@ -434,7 +428,6 @@ test('editing waits for fresh backend configuration before showing a cached serv
     url: 'https://example.com/old',
     timeout: 60,
     revision: 'old',
-    has_headers: false,
     enabled: true,
     status: 'connected',
     type: 'streamable-http',
@@ -502,7 +495,6 @@ test('read-only details allow copying the gateway URL and omit connection action
         status: 'connected',
         authorization_status: 'authorized',
         has_connection: true,
-        has_headers: true,
         url: 'https://upstream.example/mcp',
         gateway_url: 'https://gateway.example/mcp/personal',
         headers: { Authorization: 'Bearer upstream-secret' },
@@ -544,7 +536,6 @@ test.each([
           status,
           check_status: checkStatus,
           gateway_url: 'https://gateway.example/mcp/server',
-          has_headers: false,
         }}
         onClose={vi.fn()}
       />
@@ -568,7 +559,6 @@ test.each(['success', 'failure'] as const)(
       url: 'https://example.com/mcp',
       timeout: 60,
       revision: 'original',
-      has_headers: false,
       enabled: true,
       status: 'connected',
       type: 'streamable-http',

@@ -202,29 +202,11 @@ func (p *protocolProbe) check(ctx context.Context) error {
 	return nil
 }
 
-// Persist a small, closed set of reasons. Never retain provider text, token
-// responses or raw network errors in connection details.
+// Store only the check outcome. Provider responses can contain secrets.
 func checkUpdates(start time.Time, err error) map[string]any {
 	reason := ""
 	if err != nil {
 		reason = "failed"
-		var failure *Failure
-		if errors.As(err, &failure) {
-			switch failure.Message {
-			case "Unsupported MCP protocol version.":
-				reason = "unsupported_version"
-			case "Invalid MCP protocol response.", "Invalid MCP session response.":
-				reason = "protocol"
-			case "MCP upstream access denied.":
-				reason = "access_denied"
-			case "MCP upstream request timed out.":
-				reason = "timeout"
-			case "Too many requests":
-				reason = "rate_limited"
-			case "MCP upstream request failed.", "MCP network destination is unavailable.":
-				reason = "upstream"
-			}
-		}
 	}
 	return map[string]any{"checked_at": time.Now().Unix(), "check_duration_ms": time.Since(start).Milliseconds(), "check_error": reason}
 }

@@ -75,7 +75,6 @@ const market = {
   status: 'disconnected',
   authorization_status: 'unauthorized',
   check_status: 'unknown',
-  has_headers: false,
   has_connection: false,
   gateway_url: 'https://gateway.example/mcp/market',
 }
@@ -119,27 +118,25 @@ test('removing the last subscription on page two keeps navigation back to the re
   ).toBeInTheDocument()
 })
 
-test.each(['ab12cd34', '23456723', '01234567'])(
-  'a successful OAuth callback preserves server ID %s and checks the connection',
-  async (serverID) => {
+test.each([
+  ['success', 'MCP authorization completed.'],
+  ['failed', 'MCP authorization failed or expired. Please reconnect.'],
+])(
+  'OAuth callback %s loads the saved state without triggering a check',
+  async (result, message) => {
     vi.spyOn(api, 'get').mockResolvedValue({
-      data: { success: true, data: { items: [], total: 0, mine_total: 0 } },
+      data: {
+        success: true,
+        data: { items: [market], total: 1, mine_total: 1 },
+      },
     })
     const request = vi.spyOn(api, 'request').mockResolvedValue({
       data: { success: true, data: {} },
     })
-
-    await renderMarketplace('mine', `&oauth=success&server=${serverID}`)
-
-    await waitFor(() =>
-      expect(request).toHaveBeenCalledWith(
-        expect.objectContaining({
-          method: 'POST',
-          url: `/api/mcp/connections/${serverID}/check`,
-        })
-      )
-    )
-    expect(request).toHaveBeenCalledTimes(1)
+    await renderMarketplace('mine', `&oauth=${result}&server=ab12cd34`)
+    expect(await screen.findByText(message)).toBeVisible()
+    expect(await screen.findByRole('switch')).not.toBeChecked()
+    expect(request).not.toHaveBeenCalled()
   }
 )
 
@@ -168,27 +165,6 @@ test('a failed check on an authorized server does not request new authorization'
     row.queryByRole('button', { name: 'Delete authorization' })
   ).not.toBeInTheDocument()
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-  expect(request).not.toHaveBeenCalled()
-})
-
-test.each([
-  '&oauth=failed&server=ab12cd34',
-  '&oauth=success',
-  '&oauth=success&server=short',
-  '&oauth=success&server=AB12CD34',
-  '&oauth=success&server=ab12cd345',
-  '&oauth=success&server=ab12%2F..%2F',
-  '&oauth=success&server=%5B%22ab12cd34%22%5D',
-  '&oauth=success&server=12345678-1234-4234-8234-123456789abc',
-])('callback %s does not check an unverified server ID', async (callback) => {
-  vi.spyOn(api, 'get').mockResolvedValue({
-    data: { success: true, data: { items: [], total: 0, mine_total: 0 } },
-  })
-  const request = vi.spyOn(api, 'request')
-
-  await renderMarketplace('mine', callback)
-
-  await screen.findByText('No MCP servers added yet')
   expect(request).not.toHaveBeenCalled()
 })
 
@@ -263,6 +239,8 @@ test('the market connection dot follows the switch even when a paused grant and 
   await waitFor(() => expect(toggle).toBeEnabled())
   await user.click(toggle)
   await waitFor(() => expect(toggle).toBeChecked())
+  await waitFor(() => expect(toggle).toBeEnabled())
+  expect(request).toHaveBeenCalledTimes(2)
   for (const [index, enabled] of [false, true].entries()) {
     expect(request).toHaveBeenNthCalledWith(
       index + 1,
@@ -302,7 +280,7 @@ test.each(['personal', 'marketplace'])(
       .spyOn(api, 'request')
       .mockImplementation(async (config) => {
         if (config.method === 'DELETE') deleted = true
-        return { data: { success: true, data: { checked: true } } }
+        return { data: { success: true, data: {} } }
       })
     await renderMarketplace('mine')
     const row = within(
@@ -358,59 +336,78 @@ test.each(['personal', 'marketplace'])(
   }
 )
 
-test('adding a market server keeps it in My MCP servers when authorization discovery fails', async () => {
-  const user = userEvent.setup()
-  let added = false
-  vi.spyOn(api, 'get').mockImplementation(async (url) => {
-    const items =
-      url === '/api/mcp/connections' && !added
-        ? []
-        : [{ ...market, has_connection: added }]
-    return {
-      data: {
-        success: true,
-        data: { items, total: items.length, mine_total: added ? 1 : 0 },
-      },
-    }
-  })
-  const request = vi
-    .spyOn(api, 'request')
-    .mockImplementation(async (config) => {
-      if (config.url === '/api/mcp/subscriptions/market') {
-        added = true
-        return { data: { success: true, data: {} } }
-      }
+test.each([true, false])(
+  'market installation uses one connect request and retains membership (discovery succeeds: %s)',
+  async (succeeds) => {
+    const user = userEvent.setup()
+    let added = false
+    const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      const items =
+        url === '/api/mcp/connections' && !added
+          ? []
+          : [
+              {
+                ...market,
+                has_connection: added,
+                status: added && succeeds ? 'connected' : 'disconnected',
+              },
+            ]
       return {
         data: {
-          success: false,
-          message:
-            'MCP OAuth discovery is unavailable. Check the authentication mode.',
+          success: true,
+          data: { items, total: items.length, mine_total: added ? 1 : 0 },
         },
       }
     })
-  const router = await renderMarketplace('marketplace')
-  await user.click(
-    await screen.findByRole('button', {
-      name: 'Add Market tools to My MCP servers',
-    })
-  )
-  await waitFor(() => expect(router.state.location.search.tab).toBe('mine'))
-  const row = await screen.findByRole('article', { name: 'Market tools' })
-  expect(within(row).getByRole('switch')).not.toBeChecked()
-  expect(row).not.toHaveTextContent('Not authorized')
-  expect(screen.getByRole('tab', { name: 'My MCP servers 1' })).toHaveAttribute(
-    'aria-selected',
-    'true'
-  )
-  expect(request.mock.calls.map(([config]) => config.url)).toEqual([
-    '/api/mcp/subscriptions/market',
-    '/api/mcp/connections/market',
-  ])
-  await user.click(screen.getByRole('tab', { name: 'Market' }))
-  expect(
-    await screen.findByRole('button', { name: 'Added to My MCP servers' })
-  ).toBeDisabled()
-})
+    const request = vi
+      .spyOn(api, 'request')
+      .mockImplementation(async (config) => {
+        added = config.url === '/api/mcp/connections/market'
+        if (succeeds) {
+          return { data: { success: true, data: {} } }
+        }
+        return {
+          data: {
+            success: false,
+            message:
+              'MCP OAuth discovery is unavailable. Check the authentication mode.',
+          },
+        }
+      })
+    const router = await renderMarketplace('marketplace')
+    await user.click(
+      await screen.findByRole('button', {
+        name: 'Add Market tools to My MCP servers',
+      })
+    )
+    await waitFor(() => expect(router.state.location.search.tab).toBe('mine'))
+    const row = await screen.findByRole('article', { name: 'Market tools' })
+    if (succeeds) {
+      expect(within(row).getByRole('switch')).toBeChecked()
+    } else {
+      expect(within(row).getByRole('switch')).not.toBeChecked()
+    }
+    expect(row).not.toHaveTextContent('Not authorized')
+    expect(
+      screen.getByRole('tab', { name: 'My MCP servers 1' })
+    ).toHaveAttribute('aria-selected', 'true')
+    expect(request).toHaveBeenCalledOnce()
+    expect(request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: 'POST',
+        url: '/api/mcp/connections/market',
+      })
+    )
+    expect(get.mock.calls.map(([url]) => url)).toEqual([
+      '/api/mcp/marketplace',
+      '/api/mcp/connections',
+    ])
+    await user.click(screen.getByRole('tab', { name: 'Market' }))
+    expect(
+      await screen.findByRole('button', { name: 'Added to My MCP servers' })
+    ).toBeDisabled()
+  }
+)
 
 test('My MCP servers groups personal and market services and opens the personal configuration from its detail endpoint', async () => {
   const user = userEvent.setup()
@@ -473,12 +470,15 @@ test.each(['manual', 'json'] as const)(
   'creating a personal server via %s submits without security verification',
   async (mode) => {
     const user = userEvent.setup()
-    vi.spyOn(api, 'get').mockResolvedValue({
+    const get = vi.spyOn(api, 'get').mockResolvedValue({
       data: { success: true, data: { items: [], total: 0, mine_total: 0 } },
     })
+    const saved =
+      mode === 'manual' ? { id: 'personal' } : { count: 1, ids: ['personal'] }
     const request = vi
       .spyOn(api, 'request')
-      .mockResolvedValue({ data: { success: true, data: { id: 'personal' } } })
+      .mockResolvedValueOnce({ data: { success: true, data: saved } })
+      .mockResolvedValue({ data: { success: true, data: {} } })
     await renderMarketplace('mine')
     await user.click(
       await screen.findByRole('button', { name: 'Add MCP server' })
@@ -508,13 +508,11 @@ test.each(['manual', 'json'] as const)(
       )
       await user.click(screen.getByRole('button', { name: 'Import' }))
     }
-    await waitFor(() =>
-      expect(request.mock.calls.map(([config]) => config.url)).toEqual([
-        mode === 'manual' ? '/api/mcp/personal' : '/api/mcp/personal/import',
-        '/api/mcp/connections/personal',
-        '/api/mcp/connections/personal/check',
-      ])
-    )
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2))
+    expect(request.mock.calls.map(([config]) => config.url)).toEqual([
+      mode === 'manual' ? '/api/mcp/personal' : '/api/mcp/personal/import',
+      '/api/mcp/connections/personal',
+    ])
     const config = request.mock.calls[0][0]
     expect(config).toMatchObject({
       method: 'POST',
@@ -797,7 +795,7 @@ test('a return address outside the previewed origin cannot be used after confirm
   ).toBeVisible()
 })
 
-test('a check completed during connection skips the second probe', async () => {
+test('turning on a saved server does not run a health check', async () => {
   const user = userEvent.setup()
   const server = { ...market, has_connection: true }
   vi.spyOn(api, 'get').mockResolvedValue({
@@ -805,12 +803,12 @@ test('a check completed during connection skips the second probe', async () => {
   })
   const request = vi.spyOn(api, 'request').mockImplementation(async () => {
     server.status = 'connected'
-    server.check_status = 'ok'
-    return { data: { success: true, data: { checked: true } } }
+    return { data: { success: true, data: {} } }
   })
   await renderMarketplace('mine')
   await user.click(await screen.findByRole('switch'))
   await waitFor(() => expect(screen.getByRole('switch')).toBeChecked())
+  expect(screen.getByText('Not checked')).toBeVisible()
   expect(request).toHaveBeenCalledTimes(1)
 })
 
@@ -853,7 +851,7 @@ test('a failed health check keeps the switch on and a manual check updates detai
   )
   await user.click(row.getByRole('button', { name: market.name }))
   const dialog = within(await screen.findByRole('dialog'))
-  expect(dialog.getByText('Unsupported MCP protocol version.')).toBeVisible()
+  expect(dialog.getByText('Check failed')).toBeVisible()
   expect(dialog.getByText('Last check time')).toBeVisible()
   expect(dialog.getByText('128 ms')).toBeVisible()
   const check = dialog.getByRole('button', { name: 'Check connection' })
@@ -867,9 +865,7 @@ test('a failed health check keeps the switch on and a manual check updates detai
   ).toBeDisabled()
   finish()
   expect(await dialog.findByText('Healthy')).toBeVisible()
-  expect(
-    dialog.queryByText('Unsupported MCP protocol version.')
-  ).not.toBeInTheDocument()
+  expect(dialog.queryByText('Check failed')).not.toBeInTheDocument()
   expect(request).toHaveBeenCalledTimes(1)
   expect(request).toHaveBeenCalledWith(
     expect.objectContaining({
@@ -885,7 +881,7 @@ test('a failed health check keeps the switch on and a manual check updates detai
 })
 
 test.each([
-  ['connected', 'error', 'timeout', 'Check timed out', 'bg-warning'],
+  ['connected', 'error', 'timeout', 'Check failed', 'bg-destructive'],
   ['connected', 'unknown', '', 'Not checked', 'bg-muted-foreground'],
   [
     'disconnected',
