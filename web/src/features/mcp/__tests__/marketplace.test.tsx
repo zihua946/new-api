@@ -144,31 +144,29 @@ test.each(['ab12cd34', '23456723', '01234567'])(
   }
 )
 
-test('a legacy callback leaves the market connection usable without a scope upgrade', async () => {
+test('a failed check on an authorized server does not request new authorization', async () => {
   const server = {
     ...market,
-    id: 'ab12cd34',
     status: 'connected',
     authorization_status: 'authorized',
     has_connection: true,
-    scope_upgrade_required: true,
-    check_status: 'ok',
+    check_status: 'error',
+    check_error: 'authorization',
   }
   vi.spyOn(api, 'get').mockResolvedValue({
     data: { success: true, data: { items: [server], total: 1, mine_total: 1 } },
   })
   const request = vi.spyOn(api, 'request')
-  await renderMarketplace('mine', '&oauth=partial&server=ab12cd34')
+  await renderMarketplace('mine')
   const row = within(await screen.findByRole('article', { name: market.name }))
   expect(row.getByRole('switch')).toBeChecked()
-  expect(row.getByText('Healthy')).toBeVisible()
+  expect(row.getByText('Check failed')).toBeVisible()
   expect(
-    row.getByRole('button', { name: `Remove ${market.name}` })
-  ).toBeEnabled()
-  expect(
-    row.queryByRole('button', { name: 'Grant more access' })
+    row.queryByText('Authorization required again')
   ).not.toBeInTheDocument()
-  expect(row.queryByRole('button', { name: 'Reset' })).not.toBeInTheDocument()
+  expect(
+    row.getByRole('button', { name: 'Delete authorization' })
+  ).toBeEnabled()
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   expect(request).not.toHaveBeenCalled()
 })
@@ -867,6 +865,13 @@ test('a failed health check keeps the switch on and a manual check updates detai
 test.each([
   ['connected', 'error', 'timeout', 'Check timed out', 'bg-warning'],
   ['connected', 'unknown', '', 'Not checked', 'bg-muted-foreground'],
+  [
+    'disconnected',
+    'error',
+    'authorization',
+    'Authorization required again',
+    'bg-warning',
+  ],
   ['reauthorize', 'ok', '', 'Authorization required again', 'bg-warning'],
   ['unavailable', 'ok', '', 'Service unavailable', 'bg-muted-foreground'],
 ])(
