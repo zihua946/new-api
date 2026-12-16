@@ -166,7 +166,7 @@ func mockUpstream(t *testing.T) *upstream {
 				}
 			}
 			if up.RejectInitialAccess && r.Header.Get("Authorization") == "Bearer upstream-access" {
-				w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token", scope="extra", resource_metadata="https://unused.invalid/metadata"`)
+				w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="https://unused.invalid/metadata", error="invalid_token"`)
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
@@ -1197,7 +1197,7 @@ func TestMCPManagementEditProofRejectsChangedBodyAndReplay(t *testing.T) {
 	assert.NotContains(t, string(encoded), proof)
 }
 
-func TestMCPRefreshRejectionRevokesGrantButTransientFailureAllowsRetry(t *testing.T) {
+func TestMCPRefreshRejectionBlocksUseButOnlyDeletionClearsGrant(t *testing.T) {
 	for _, tc := range []struct {
 		status int
 		code   string
@@ -1218,6 +1218,8 @@ func TestMCPRefreshRejectionRevokesGrantButTransientFailureAllowsRetry(t *testin
 			server := addServer(t, up.URL+"/mcp", "oauth")
 			complete(t, server, start(t, server, proof, up), up)
 			engine, key := gateway(t, user.Id)
+			before, err := model.GetMCPConnection(user.Id, server.ID)
+			require.NoError(t, err)
 			up.TokenError = tc.code
 			up.TokenFailure.Store(int32(tc.status))
 			response := invoke(engine, server.ID, key, "tools/call", "")
@@ -1235,7 +1237,12 @@ func TestMCPRefreshRejectionRevokesGrantButTransientFailureAllowsRetry(t *testin
 			if tc.want == 403 {
 				assert.Contains(t, response.Body.String(), "MCP_AUTHORIZATION_REQUIRED")
 				assert.False(t, row.Enabled)
-				assert.Empty(t, row.GrantCipher)
+				assert.Equal(t, before.GrantCipher, row.GrantCipher)
+				require.Error(t, mcp.ResumeConnection(user.Id, server))
+				_, err = mcp.StartDashboardConnection(t.Context(), server.ID, proof.AuthSessionIdentity)
+				require.Error(t, err)
+				assert.Equal(t, 403, invoke(engine, server.ID, key, "tools/list", "").Code)
+				assert.EqualValues(t, 1, up.Refreshes.Load())
 				view, err := mcp.ConnectionStatus(user.Id, server)
 				require.NoError(t, err)
 				assert.Equal(t, "reauthorize", view.AuthorizationStatus)
@@ -1382,7 +1389,8 @@ func TestMCPResumeDefersRefreshUntilUse(t *testing.T) {
 			}
 			if tc.refreshFailure == 400 {
 				assert.False(t, after.Enabled)
-				assert.Empty(t, after.GrantCipher)
+				assert.Equal(t, before.GrantCipher, after.GrantCipher)
+				require.NoError(t, model.DisconnectMCPConnection(user.Id, server.ID))
 				flow, err := mcp.StartDashboardConnection(context.Background(), server.ID, identity.AuthSessionIdentity)
 				require.NoError(t, err)
 				assert.NotEmpty(t, flow.URL)
@@ -1619,18 +1627,23 @@ func TestMCPRejectedClientRegistrationRecovery(t *testing.T) {
 					up.TokenFailure.Store(int32(status))
 					up.TokenError = "invalid_client"
 					engine, key := gateway(t, user.Id)
-					assert.Equal(t, http.StatusForbidden, invoke(engine, server.ID, key, "tools/list", "").Code)
+					assert.Equal(t, http.StatusBadGateway, invoke(engine, server.ID, key, "tools/list", "").Code)
 					up.TokenFailure.Store(0)
+					up.Expires.Store(3600)
+					// Recover with the original per-user client and refresh token.
+					assert.Equal(t, http.StatusOK, invoke(engine, server.ID, key, "tools/list", "").Code)
+					assert.EqualValues(t, 1, up.Exchanges.Load())
+					require.NoError(t, model.DisconnectMCPConnection(user.Id, server.ID))
 				}
 				rejected, err := model.GetMCPServer(server.ID)
 				require.NoError(t, err)
 				assert.Empty(t, rejected.ClientCipher)
-				assert.NotEqual(t, before.Revision, rejected.Revision)
+				assert.Equal(t, before.Revision, rejected.Revision)
 				otherAfter, err := model.GetMCPConnection(other.UserID, server.ID)
 				require.NoError(t, err)
-				assert.False(t, otherAfter.Enabled)
-				assert.Empty(t, otherAfter.GrantCipher)
-				require.ErrorIs(t, model.UpdateMCPConnection(other, map[string]any{"enabled": true}), model.ErrMCPConflict)
+				assert.True(t, otherAfter.Enabled)
+				assert.Equal(t, "opaque old grant", otherAfter.GrantCipher)
+				assert.Equal(t, other.Revision, otherAfter.Revision)
 				replacement := start(t, server, identity, up)
 				parsed, err := url.Parse(replacement.URL)
 				require.NoError(t, err)
@@ -2577,15 +2590,15 @@ func TestMCPCheckRejectedTokenWithoutRefreshRequiresAuthorization(t *testing.T) 
 	assert.Equal(t, http.StatusUnauthorized, anonymous.Code)
 	row, err := model.GetMCPConnection(user.Id, server.ID)
 	require.NoError(t, err)
-	assert.Empty(t, row.GrantCipher)
+	assert.Equal(t, previous.GrantCipher, row.GrantCipher)
 	assert.False(t, row.Enabled)
 	assert.NotEqual(t, previous.Revision, row.Revision)
 	page, err := mcp.ListServers(user.Id, "mine", 1, "")
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1)
-	assert.Equal(t, "unauthorized", page.Items[0].AuthorizationStatus)
-	assert.Equal(t, "authorization", page.Items[0].CheckError)
-	assert.NotNil(t, page.Items[0].CheckDurationMS)
+	assert.Equal(t, "reauthorize", page.Items[0].AuthorizationStatus)
+	require.Error(t, mcp.ResumeConnection(user.Id, server))
+	require.NoError(t, model.DisconnectMCPConnection(user.Id, server.ID))
 	flow = start(t, server, proof, up)
 	assert.NotEmpty(t, flow.URL)
 }
@@ -3592,7 +3605,7 @@ func TestMCPBusinessDenialPreservesGrantDuringCheck(t *testing.T) {
 		status    int
 		challenge string
 	}{
-		{403, ""}, {401, ""}, {401, `Basic realm="maintenance"`}, {401, `Bearer realm="mcp", scope="user"`}, {403, `Bearer error="insufficient_scope"`},
+		{403, ""}, {401, ""}, {401, `Basic realm="maintenance"`}, {401, `Bearer realm="mcp", scope="user"`}, {401, `Bearer resource_metadata="https://example.test/metadata"`}, {403, `Bearer error="insufficient_scope"`},
 		{403, `Bearer error="insufficient_scope", scope="files:write"`},
 	} {
 		up.ToolAuthStatus, up.ToolChallenge = tc.status, tc.challenge
@@ -3608,6 +3621,7 @@ func TestMCPBusinessDenialPreservesGrantDuringCheck(t *testing.T) {
 		assert.Equal(t, "failed", after.CheckError)
 		assert.Empty(t, after.ChallengeCipher)
 		assert.Equal(t, before.GrantCipher, after.GrantCipher)
+		assert.Zero(t, up.Refreshes.Load())
 	}
 }
 

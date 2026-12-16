@@ -140,7 +140,7 @@ test.each([
   }
 )
 
-test('a failed check on an authorized server does not request new authorization', async () => {
+test('an old check failure cannot override an enabled connection', async () => {
   const server = {
     ...market,
     status: 'connected',
@@ -156,7 +156,8 @@ test('a failed check on an authorized server does not request new authorization'
   await renderMarketplace('mine')
   const row = within(await screen.findByRole('article', { name: market.name }))
   expect(row.getByRole('switch')).toBeChecked()
-  expect(row.getByText('Check failed')).toBeVisible()
+  expect(row.getByText('Connected')).toBeVisible()
+  expect(row.queryByText('Check failed')).not.toBeInTheDocument()
   expect(
     row.queryByText('Authorization required again')
   ).not.toBeInTheDocument()
@@ -225,7 +226,7 @@ test('the market connection dot follows the switch even when a paused grant and 
   const row = await screen.findByRole('article', { name: market.name })
   const toggle = within(row).getByRole('switch')
   expect(toggle).toBeChecked()
-  expect(within(row).getByRole('img', { name: 'Healthy' })).toHaveClass(
+  expect(within(row).getByRole('img', { name: 'Connected' })).toHaveClass(
     'bg-success'
   )
   expect(row).not.toHaveTextContent('Authorized')
@@ -251,7 +252,7 @@ test('the market connection dot follows the switch even when a paused grant and 
       })
     )
   }
-  expect(within(row).getByRole('img', { name: 'Healthy' })).toHaveClass(
+  expect(within(row).getByRole('img', { name: 'Connected' })).toHaveClass(
     'bg-success'
   )
 })
@@ -808,30 +809,20 @@ test('turning on a saved server does not run a health check', async () => {
   await renderMarketplace('mine')
   await user.click(await screen.findByRole('switch'))
   await waitFor(() => expect(screen.getByRole('switch')).toBeChecked())
-  expect(screen.getByText('Not checked')).toBeVisible()
+  expect(screen.getByText('Connected')).toBeVisible()
   expect(request).toHaveBeenCalledTimes(1)
 })
 
-test('a failed health check keeps the switch on and a manual check updates details', async () => {
+test('a manual check displays its result without storing a second connection status', async () => {
   const user = userEvent.setup()
-  let healthy = false
-  vi.spyOn(api, 'get').mockImplementation(async () => {
-    const server = {
-      ...market,
-      has_connection: true,
-      authorization_status: 'authorized',
-      status: 'connected',
-      check_status: healthy ? 'ok' : 'error',
-      check_error: healthy ? undefined : 'unsupported_version',
-      checked_at: 1700000000,
-      check_duration_ms: 128,
-    }
-    return {
-      data: {
-        success: true,
-        data: { items: [server], total: 1, mine_total: 1 },
-      },
-    }
+  const server = {
+    ...market,
+    has_connection: true,
+    authorization_status: 'authorized',
+    status: 'connected',
+  }
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { items: [server], total: 1, mine_total: 1 } },
   })
   let finish!: () => void
   const release = new Promise<void>((resolve) => {
@@ -839,21 +830,16 @@ test('a failed health check keeps the switch on and a manual check updates detai
   })
   const request = vi.spyOn(api, 'request').mockImplementation(async () => {
     await release
-    healthy = true
     return { data: { success: true, data: null } }
   })
   await renderMarketplace('mine')
   const row = within(await screen.findByRole('article', { name: market.name }))
   expect(row.getByRole('switch')).toBeChecked()
-  expect(row.getByText('Check failed')).toBeVisible()
-  expect(row.getByRole('img', { name: 'Check failed' })).toHaveClass(
-    'bg-destructive'
-  )
+  expect(row.getByText('Connected')).toBeVisible()
   await user.click(row.getByRole('button', { name: market.name }))
   const dialog = within(await screen.findByRole('dialog'))
-  expect(dialog.getByText('Check failed')).toBeVisible()
-  expect(dialog.getByText('Last check time')).toBeVisible()
-  expect(dialog.getByText('128 ms')).toBeVisible()
+  expect(dialog.queryByText('Connection health')).not.toBeInTheDocument()
+  expect(dialog.queryByText('Last check time')).not.toBeInTheDocument()
   const check = dialog.getByRole('button', { name: 'Check connection' })
   check.focus()
   await user.keyboard('{Enter}')
@@ -864,7 +850,7 @@ test('a failed health check keeps the switch on and a manual check updates detai
     dialog.getByRole('button', { name: 'Delete authorization' })
   ).toBeDisabled()
   finish()
-  expect(await dialog.findByText('Healthy')).toBeVisible()
+  expect(await dialog.findByText('Connection successful')).toBeVisible()
   expect(dialog.queryByText('Check failed')).not.toBeInTheDocument()
   expect(request).toHaveBeenCalledTimes(1)
   expect(request).toHaveBeenCalledWith(
@@ -877,53 +863,29 @@ test('a failed health check keeps the switch on and a manual check updates detai
   await waitFor(() =>
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   )
-  expect(row.getByRole('img', { name: 'Healthy' })).toHaveClass('bg-success')
+  expect(row.getByRole('img', { name: 'Connected' })).toHaveClass('bg-success')
 })
 
-test.each([
-  ['connected', 'error', 'timeout', 'Check failed', 'bg-destructive'],
-  ['connected', 'unknown', '', 'Not checked', 'bg-muted-foreground'],
-  [
-    'disconnected',
-    'error',
-    'authorization',
-    'Authorization required again',
-    'bg-warning',
-  ],
-  ['reauthorize', 'ok', '', 'Authorization required again', 'bg-warning'],
-  ['unavailable', 'ok', '', 'Service unavailable', 'bg-muted-foreground'],
-])(
-  'health indicator prioritizes %s over a previous %s check',
-  async (status, check_status, check_error, label, color) => {
-    const server = {
-      ...market,
-      has_connection: true,
-      status,
-      check_status,
-      check_error,
-    }
-    vi.spyOn(api, 'get').mockResolvedValue({
-      data: {
-        success: true,
-        data: { items: [server], total: 1, mine_total: 1 },
-      },
-    })
-    await renderMarketplace('mine')
-    expect(await screen.findByRole('img', { name: label })).toHaveClass(color)
-    expect(screen.getByText(label)).toBeVisible()
-    await userEvent
-      .setup()
-      .click(screen.getByRole('button', { name: market.name }))
-    const dialog = within(await screen.findByRole('dialog'))
-    if (status === 'connected') {
-      expect(
-        dialog.getByRole('button', { name: 'Check connection' })
-      ).toBeEnabled()
-    } else {
-      expect(
-        dialog.queryByRole('button', { name: 'Check connection' })
-      ).not.toBeInTheDocument()
-      expect(dialog.queryByText('Healthy')).not.toBeInTheDocument()
-    }
+test('an invalid grant opens details for explicit deletion without starting OAuth', async () => {
+  const user = userEvent.setup()
+  const server = {
+    ...market,
+    has_connection: true,
+    status: 'reauthorize',
+    authorization_status: 'reauthorize',
   }
-)
+  vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { items: [server], total: 1, mine_total: 1 } },
+  })
+  const request = vi.spyOn(api, 'request')
+  await renderMarketplace('mine')
+  await user.click(await screen.findByRole('switch'))
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(
+    dialog.getByRole('button', { name: 'Delete authorization' })
+  ).toBeEnabled()
+  expect(
+    dialog.queryByRole('button', { name: 'Check connection' })
+  ).not.toBeInTheDocument()
+  expect(request).not.toHaveBeenCalled()
+})
