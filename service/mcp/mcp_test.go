@@ -447,6 +447,7 @@ func TestMCPAuthorizationAndGatewayIsolation(t *testing.T) {
 	assert.EqualValues(t, 1, up.Registration.Load(), "all users and reconnections reuse the client registration")
 	w = invoke(engine, server.ID, key, "tools/list", session)
 	assert.Equal(t, 404, w.Code, "a new grant invalidates earlier MCP session handles")
+	assert.Contains(t, w.Body.String(), "MCP_SESSION_EXPIRED")
 }
 
 func TestMCPReadableGatewayAddresses(t *testing.T) {
@@ -653,10 +654,13 @@ func TestMCPGatewayValidatesTheWholeReadablePath(t *testing.T) {
 	}
 	for _, path := range []string{"/mcp/" + server.ID, "/mcp/forged/" + server.ID, "/mcp/a/b/" + uuid.NewString(), "/mcp/a/b/A2345678"} {
 		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.Header.Set("Accept-Language", "zh-CN")
 		request.Header.Set("Authorization", "Bearer "+key)
 		response := httptest.NewRecorder()
 		engine.ServeHTTP(response, request)
 		assert.Equal(t, http.StatusNotFound, response.Code, path)
+		assert.Contains(t, response.Body.String(), "MCP 服务不可用。")
+		assert.Contains(t, response.Body.String(), "MCP_NOT_FOUND")
 	}
 	response := httptest.NewRecorder()
 	engine.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/mcp/a/b/"+server.ID, nil))

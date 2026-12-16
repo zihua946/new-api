@@ -151,7 +151,7 @@ func ErrorCode(status int, message string) string {
 		return "MCP_REFRESH_PENDING"
 	case i18n.MsgMCPTokenRefreshed:
 		return "MCP_TOKEN_REFRESHED"
-	case "MCP session expired. Initialize a new session.":
+	case i18n.MsgMCPSessionExpired:
 		return "MCP_SESSION_EXPIRED"
 	case "MCP authorization expired or could not be verified.":
 		return "MCP_INVALID_REQUEST_TICKET"

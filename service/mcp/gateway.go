@@ -36,11 +36,11 @@ func Gateway(limit gin.HandlerFunc) gin.HandlerFunc {
 func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc, streams *streamLimits) {
 	// A gateway URL selects a configured server; clients cannot supply a target.
 	if !AllowedOrigin(c.GetHeader("Origin")) {
-		GatewayError(c, fail(403, "MCP request origin is not allowed."))
+		GatewayError(c, fail(403, i18n.MsgMCPOriginDenied))
 		return
 	}
 	if c.Request.URL.RawQuery != "" {
-		GatewayError(c, fail(400, "Invalid MCP gateway request."))
+		GatewayError(c, fail(400, i18n.MsgMCPInvalidRequest))
 		return
 	}
 	parts := strings.Fields(c.GetHeader("Authorization"))
@@ -87,7 +87,7 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc, streams *s
 			} `json:"params"`
 		}
 		if common.Unmarshal(body, &envelope) != nil || envelope.Version != "2.0" {
-			GatewayError(c, fail(400, "Invalid MCP gateway request."))
+			GatewayError(c, fail(400, i18n.MsgMCPInvalidRequest))
 			return
 		}
 		method = envelope.Method
@@ -102,7 +102,7 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc, streams *s
 			c.Set("mcp_rpc_id", envelope.ID)
 		}
 		if c.GetHeader("Mcp-Protocol-Version") == modernProtocolVersion && (envelope.Params.Meta["io.modelcontextprotocol/protocolVersion"] != modernProtocolVersion || c.GetHeader("Mcp-Method") != method) {
-			GatewayError(c, fail(400, "MCP request metadata does not match its headers."))
+			GatewayError(c, fail(400, i18n.MsgMCPMetadataMismatch))
 			return
 		}
 		c.Request.Body = io.NopCloser(bytes.NewReader(body))
@@ -113,7 +113,7 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc, streams *s
 		return
 	}
 	if c.Request.Method == http.MethodPost && c.Request.ContentLength == 0 {
-		GatewayError(c, fail(400, "Invalid MCP gateway request."))
+		GatewayError(c, fail(400, i18n.MsgMCPInvalidRequest))
 		return
 	}
 	accessToken, refresh, err := connectionToken(c.Request.Context(), row)
@@ -150,7 +150,7 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc, streams *s
 	if raw := c.GetHeader("Mcp-Session-Id"); raw != "" {
 		var handle sessionHandle
 		if len(raw) > 16384 || open(raw, purpose, &handle) != nil || handle.Expires <= time.Now().Unix() {
-			GatewayError(c, fail(404, "MCP session expired. Initialize a new session."))
+			GatewayError(c, fail(404, i18n.MsgMCPSessionExpired))
 			return
 		}
 		upstreamSession = handle.Upstream
@@ -159,7 +159,7 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc, streams *s
 		}
 	}
 	if c.GetHeader("Last-Event-ID") != "" && upstreamSession == "" {
-		GatewayError(c, fail(400, "An MCP session is required to resume this stream."))
+		GatewayError(c, fail(400, i18n.MsgMCPSessionRequired))
 		return
 	}
 	client := httpClient(time.Duration(server.Timeout) * time.Second)
@@ -246,7 +246,7 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc, streams *s
 			}
 			if response.StatusCode >= 300 && response.StatusCode < 400 {
 				response.Body.Close()
-				return fail(502, "MCP upstream redirects are not supported.")
+				return fail(502, i18n.MsgMCPRedirectDenied)
 			}
 			response.Header.Del("WWW-Authenticate")
 			response.Header.Del("Location")
@@ -376,8 +376,33 @@ func gatewayIPAllowed(clientIP string, token *model.Token) bool {
 	return ip != nil && common.IsIpInCIDRList(ip, allowed)
 }
 
+// Shared failures carry the English source text expected by the web console.
+// Translate them only when returning a JSON-RPC error to an MCP client.
+var gatewayMessageKeys = map[string]string{
+	databaseError:                                         i18n.MsgDatabaseError,
+	"A valid API key is required.":                        i18n.MsgMCPKeyRequired,
+	"API key access is denied.":                           i18n.MsgMCPKeyDenied,
+	"Authorize this MCP server again.":                    i18n.MsgMCPReauthorize,
+	"Authorize this MCP server in the marketplace first.": i18n.MsgMCPAuthorize,
+	"Configure a stable 32-byte MCP encryption key.":      i18n.MsgMCPEncryptionKeyRequired,
+	"Invalid MCP endpoint.":                               i18n.MsgMCPInvalidEndpoint,
+	"Invalid MCP session response.":                       i18n.MsgMCPInvalidSession,
+	"MCP authorization is refreshing. Retry shortly.":     i18n.MsgMCPRefreshPending,
+	"MCP authorization request was rejected.":             i18n.MsgMCPAuthorizationRejected,
+	model.ErrMCPConflict.Error():                          i18n.MsgMCPConfigChanged,
+	"MCP connection is paused.":                           i18n.MsgMCPPaused,
+	"MCP endpoints must use HTTPS.":                       i18n.MsgMCPHTTPSRequired,
+	"MCP network destination is blocked.":                 i18n.MsgMCPDestinationBlocked,
+	"MCP network destination is unavailable.":             i18n.MsgMCPDestinationUnavailable,
+	"MCP request is too large.":                           i18n.MsgMCPRequestTooLarge,
+	"MCP server is unavailable.":                          i18n.MsgMCPUnavailable,
+	"MCP upstream access denied.":                         i18n.MsgMCPUpstreamDenied,
+	"MCP upstream request failed.":                        i18n.MsgMCPUpstreamFailed,
+	"MCP upstream request timed out.":                     i18n.MsgMCPUpstreamTimeout,
+}
+
 func GatewayError(c *gin.Context, err error) {
-	status, message := http.StatusInternalServerError, "MCP gateway request failed."
+	status, message := http.StatusInternalServerError, i18n.MsgMCPGatewayFailed
 	var failure *Failure
 	if errors.As(err, &failure) {
 		status, message = failure.Status, failure.Message
@@ -396,8 +421,8 @@ func GatewayError(c *gin.Context, err error) {
 	id, _ := c.Get("mcp_rpc_id")
 	code := ErrorCode(status, message)
 	c.Set("mcp_error_code", code)
-	if message == databaseError {
-		message = i18n.MsgDatabaseError
+	if key, ok := gatewayMessageKeys[message]; ok {
+		message = key
 	}
 	c.AbortWithStatusJSON(status, gin.H{"jsonrpc": "2.0", "id": id, "error": gin.H{"code": -32000, "message": i18n.T(c, message), "data": gin.H{"code": code}}})
 }
