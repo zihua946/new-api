@@ -76,7 +76,6 @@ const market = {
   authorization_status: 'unauthorized',
   check_status: 'unknown',
   has_headers: false,
-  has_client: false,
   has_connection: false,
   gateway_url: 'https://gateway.example/mcp/market',
 }
@@ -382,7 +381,11 @@ test('adding a market server keeps it in My MCP servers when authorization disco
         return { data: { success: true, data: {} } }
       }
       return {
-        data: { success: false, message: 'MCP server discovery failed.' },
+        data: {
+          success: false,
+          message:
+            'MCP OAuth discovery is unavailable. Check the authentication mode.',
+        },
       }
     })
   const router = await renderMarketplace('marketplace')

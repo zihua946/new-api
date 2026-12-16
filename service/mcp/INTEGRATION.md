@@ -193,6 +193,6 @@ new-api 在首次 OAuth 授权时优先申请上游 `WWW-Authenticate` 指定的
 
 ### 排查工具调用
 
-在 new-api 服务日志中按 `MCP gateway` 和 `request_id` 关联调用。日志包含校验后可用的 `user_id`、`token_id`、`server_id`、方法、工具名、耗时、HTTP 和上游状态、网关错误码。不会记录请求参数、响应正文、完整 URL、会话标识或凭据。
+在 new-api 服务日志中按 `MCP gateway` 和 `request_id` 关联调用。日志只记录 `request_id`、`user_id`、`token_id`、`server_id`、`method`、`tool_name`、`duration_ms`、`http_status`、`upstream_status` 和 `error_code`。未获取到的可选字段会省略。`method` 优先记录 JSON-RPC 方法，未解析请求时记录 HTTP 方法。
 
-`tools/call` 返回 HTTP 200 时，`tool_outcome` 区分 `success`、`tool_error`、`rpc_error` 和 `unknown`。仅分析不超过 64 KiB 的完整 JSON 或 SSE，并匹配原请求 ID。响应过大、格式不匹配或流未完整结束时按 `unknown` 处理，原响应仍正常转发。JSON-RPC 错误仅记录数值 `rpc_error_code`。
+网关直接转发工具响应，不解析响应正文或统计工具执行结果。HTTP 200 只能说明请求在 HTTP 层成功，调用方需自行判断工具是否执行成功。日志不记录请求参数、响应正文、完整 URL、会话标识或凭据。

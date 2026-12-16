@@ -27,7 +27,7 @@ type sessionHandle struct {
 func Gateway(limit gin.HandlerFunc) gin.HandlerFunc {
 	streams := newStreamLimits()
 	return func(c *gin.Context) {
-		call := gatewayCall{RequestID: c.GetString(common.RequestIdKey), HTTPMethod: c.Request.Method}
+		call := gatewayCall{RequestID: c.GetString(common.RequestIdKey), Method: c.Request.Method}
 		defer call.log(c, time.Now())
 		call.serve(c, limit, streams)
 	}
@@ -95,7 +95,7 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc, streams *s
 		if method == "tools/call" {
 			var name string
 			if common.Unmarshal(envelope.Params.Name, &name) == nil {
-				call.Tool = logLabel(name)
+				call.ToolName = logLabel(name)
 			}
 		}
 		if len(envelope.ID) > 0 {
@@ -266,9 +266,6 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc, streams *s
 			response.Header.Set("X-Accel-Buffering", "no")
 			if idleTimer != nil {
 				response.Body = &streamBody{ReadCloser: response.Body, timer: idleTimer, idle: streams.idle, writer: http.NewResponseController(c.Writer)}
-			}
-			if method == "tools/call" && response.StatusCode == http.StatusOK {
-				call.observe(response)
 			}
 			return nil
 		},

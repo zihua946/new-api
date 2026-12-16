@@ -453,7 +453,6 @@ const AUDIT_TEMPLATES: Record<string, string> = {
   'mcp.server.manage': 'MCP server management',
   'mcp.connection.change': 'MCP connection change',
   'mcp.oauth.complete': 'MCP authorization callback',
-  'mcp.integration.token': 'MCP integration token issuance',
   'mcp.integration.request': 'MCP integration authorization request',
   'mcp.integration.cancel': 'MCP integration authorization cancelled',
   'token.create': 'API token creation',

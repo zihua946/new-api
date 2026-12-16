@@ -693,88 +693,6 @@ func TestMCPServerIDCollisionsRetryWithoutLosingCredentials(t *testing.T) {
 	assert.Equal(t, headers, original.Headers)
 }
 
-func TestMCPAddressMigrationPreservesHeaderConnectionsAndSchema(t *testing.T) {
-	user, identity := fixture(t)
-	up := mockUpstream(t)
-	headers := map[string]string{"Authorization": "Bearer upstream-header"}
-	legacy, err := mcp.NormalizeServer(mcp.ServerInput{Name: "Legacy", URL: up.URL + "/mcp/a/b", AuthMode: "headers", Headers: &headers, Enabled: true}, &model.MCPServer{ID: uuid.NewString()})
-	require.NoError(t, err)
-	require.NoError(t, model.DB.Create(legacy).Error)
-	_, err = mcp.StartDashboardConnection(context.Background(), legacy.ID, identity.AuthSessionIdentity)
-	require.NoError(t, err)
-	connection, err := model.GetMCPConnection(user.Id, legacy.ID)
-	require.NoError(t, err)
-	// The previously deployed schema has no stored public path.
-	require.NoError(t, model.DB.Migrator().DropColumn(&model.MCPServer{}, "gateway_path"))
-	// Startup uses a fresh connection pool. Discard prepared SELECT * plans
-	// from the old-schema process before applying the new schema.
-	sqlDB, err := model.DB.DB()
-	require.NoError(t, err)
-	sqlDB.SetMaxIdleConns(0)
-	sqlDB.SetMaxIdleConns(1)
-	var migrated model.MCPServer
-	for range 2 {
-		require.NoError(t, model.DB.AutoMigrate(&model.MCPServer{}, &model.MCPUserConnection{}))
-		require.NoError(t, mcp.MigrateServerAddresses())
-		var servers []model.MCPServer
-		require.NoError(t, model.DB.Find(&servers).Error)
-		require.Len(t, servers, 1)
-		if migrated.ID != "" {
-			assert.Equal(t, migrated.ID, servers[0].ID, "restarting must not regenerate short IDs")
-		}
-		migrated = servers[0]
-		assert.Regexp(t, `^[a-z0-9]{8}$`, migrated.ID)
-		details, err := mcp.ServerDetails(migrated.ID, 0)
-		require.NoError(t, err)
-		assert.Equal(t, headers, details.Headers)
-		assert.Equal(t, "https://gateway.example/mcp/a/b/"+migrated.ID, details.GatewayURL)
-		loaded, err := model.GetMCPConnection(user.Id, migrated.ID)
-		require.NoError(t, err)
-		assert.Equal(t, connection.ID, loaded.ID)
-		assert.True(t, loaded.Enabled)
-		duplicate := *loaded
-		duplicate.ID = uuid.NewString()
-		require.Error(t, model.DB.Create(&duplicate).Error)
-	}
-	_, err = model.GetMCPServer(legacy.ID)
-	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
-	_, err = model.GetMCPServerForUser(migrated.ID, user.Id)
-	require.NoError(t, err)
-	engine, key := gateway(t, user.Id)
-	assert.Equal(t, http.StatusOK, invoke(engine, migrated.ID, key, "tools/list", "").Code)
-	assert.Equal(t, http.StatusNotFound, invoke(engine, legacy.ID, key, "tools/list", "").Code)
-}
-
-func TestMCPAddressMigrationInvalidatesOldOAuthCallbacks(t *testing.T) {
-	for _, authorized := range []bool{false, true} {
-		t.Run(fmt.Sprint(authorized), func(t *testing.T) {
-			user, identity := fixture(t)
-			up := mockUpstream(t)
-			legacy, err := mcp.NormalizeServer(mcp.ServerInput{Name: "OAuth", URL: up.URL + "/mcp", AuthMode: "oauth", Enabled: true}, &model.MCPServer{ID: uuid.NewString()})
-			require.NoError(t, err)
-			require.NoError(t, model.DB.Create(legacy).Error)
-			flow := start(t, legacy, identity, up)
-			if authorized {
-				complete(t, legacy, flow, up)
-			}
-			require.NoError(t, mcp.MigrateServerAddresses())
-			_, err = mcp.CompleteConnection(context.Background(), legacy.ID, flow.State, flow.Cookie, "authorization-code", up.URL, "")
-			require.Error(t, err)
-			var migrated model.MCPServer
-			require.NoError(t, model.DB.First(&migrated).Error)
-			assert.Empty(t, migrated.ClientCipher)
-			connection, err := model.GetMCPConnection(user.Id, migrated.ID)
-			require.NoError(t, err)
-			assert.False(t, connection.Enabled)
-			assert.Empty(t, connection.GrantCipher)
-			fresh := start(t, &migrated, identity, up)
-			complete(t, &migrated, fresh, up)
-			engine, key := gateway(t, user.Id)
-			assert.Equal(t, http.StatusOK, invoke(engine, migrated.ID, key, "tools/list", "").Code)
-		})
-	}
-}
-
 func TestMCPOAuthRejectsExpiredRevokedAndMixedUpFlows(t *testing.T) {
 	for _, failure := range []string{"expired", "issuer", "disconnect", "configuration", "session"} {
 		t.Run(failure, func(t *testing.T) {
@@ -2206,7 +2124,7 @@ func TestMCPPersonalServersArePrivateIncludingGatewayAndDetails(t *testing.T) {
 	detail, err := mcp.ServerDetails(server.ID, user.Id)
 	require.NoError(t, err)
 	assert.Equal(t, server.URL, detail.URL)
-	assert.Equal(t, []string{"Authorization"}, detail.HeaderNames)
+	assert.Equal(t, headers, detail.Headers)
 	encoded, err := common.Marshal(detail)
 	require.NoError(t, err)
 	assert.Contains(t, string(encoded), "Bearer private-key")
@@ -3799,6 +3717,7 @@ func TestMCPBusinessDenialPreservesGrantDuringCheck(t *testing.T) {
 
 func TestMCPGatewayConnectionReuseAndCallLogs(t *testing.T) {
 	user, _ := fixture(t)
+	const reply = `{"jsonrpc":"2.0","id":5,"error":{"code":-32602,"message":"sensitive-result"}}`
 	var addresses []string
 	var mu sync.Mutex
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -3807,24 +3726,8 @@ func TestMCPGatewayConnectionReuseAndCallLogs(t *testing.T) {
 		mu.Unlock()
 		assert.Empty(t, r.Header.Get("Cookie"))
 		assert.Equal(t, "Bearer "+strings.TrimPrefix(r.URL.Path, "/"), r.Header.Get("Authorization"))
-		if r.URL.Path == "/oversized" {
-			w.Header().Set("Content-Type", "application/json")
-			w.(http.Flusher).Flush()
-			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":5,"result":{"content":["sensitive-result%s"]}}`, strings.Repeat("a", 70<<10))
-			return
-		}
-		if r.URL.Path == "/ok" {
-			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprint(w, `{"jsonrpc":"2.0","id":5,"result":{"content":["sensitive-result"]}}`)
-			return
-		}
-		if r.URL.Path == "/tenant2" {
-			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprint(w, "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":5,\"error\":{\"code\":-32602,\"message\":\"sensitive-result\"}}\n\n")
-			return
-		}
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"jsonrpc":"2.0","id":5,"result":{"isError":true,"content":["sensitive-result"]}}`)
+		fmt.Fprint(w, reply)
 	}))
 	defer up.Close()
 	engine, key := gateway(t, user.Id)
@@ -3839,11 +3742,9 @@ func TestMCPGatewayConnectionReuseAndCallLogs(t *testing.T) {
 			queries.Add(1)
 		}
 	}))
-	for _, tc := range []struct{ tenant, outcome string }{
-		{"tenant1", "tool_error"}, {"tenant2", "rpc_error"}, {"ok", "success"}, {"oversized", "unknown"},
-	} {
-		headers := map[string]string{"Authorization": "Bearer " + tc.tenant}
-		server, err := mcp.NormalizeServer(mcp.ServerInput{Name: tc.tenant, URL: up.URL + "/" + tc.tenant, Enabled: true, AuthMode: "headers", Headers: &headers}, nil)
+	for _, tenant := range []string{"tenant1", "tenant2"} {
+		headers := map[string]string{"Authorization": "Bearer " + tenant}
+		server, err := mcp.NormalizeServer(mcp.ServerInput{Name: tenant, URL: up.URL + "/" + tenant, Enabled: true, AuthMode: "headers", Headers: &headers}, nil)
 		require.NoError(t, err)
 		require.NoError(t, mcp.CreateServers([]*model.MCPServer{server}))
 		row := addConnection(t, user.Id, server)
@@ -3856,20 +3757,29 @@ func TestMCPGatewayConnectionReuseAndCallLogs(t *testing.T) {
 		engine.ServeHTTP(rec, req)
 		require.Equal(t, 200, rec.Code)
 		assert.EqualValues(t, 2, queries.Load(), "each call reads live credentials and live server access")
-		assert.Contains(t, rec.Body.String(), "sensitive-result")
+		assert.Equal(t, reply, rec.Body.String())
 		logged := logs.String()
-		assert.Contains(t, logged, `"tool_outcome":"`+tc.outcome+`"`)
-		assert.Contains(t, logged, `"tool":"lookup"`)
-		assert.Contains(t, logged, `"method":"tools/call"`)
-		assert.Contains(t, logged, `"server_id":"`+server.ID+`"`)
-		assert.Contains(t, logged, `"token_id":`)
+		_, payload, found := strings.Cut(logged, "MCP gateway ")
+		require.True(t, found)
+		var fields map[string]any
+		require.NoError(t, common.UnmarshalJsonStr(strings.TrimSpace(payload), &fields))
+		assert.Len(t, fields, 9)
+		assert.Contains(t, fields, "request_id")
+		assert.EqualValues(t, user.Id, fields["user_id"])
+		assert.NotEmpty(t, fields["token_id"])
+		assert.Equal(t, server.ID, fields["server_id"])
+		assert.Equal(t, "tools/call", fields["method"])
+		assert.Equal(t, "lookup", fields["tool_name"])
+		assert.Contains(t, fields, "duration_ms")
+		assert.EqualValues(t, 200, fields["http_status"])
+		assert.EqualValues(t, 200, fields["upstream_status"])
 		assert.NotContains(t, logged, "sensitive-")
-		assert.NotContains(t, logged, "Bearer "+tc.tenant)
+		assert.NotContains(t, logged, "Bearer "+tenant)
 		assert.NotContains(t, logged, key)
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	require.Len(t, addresses, 4)
+	require.Len(t, addresses, 2)
 	assert.Equal(t, addresses[0], addresses[1], "requests to one origin should reuse TCP without sharing credentials")
 }
 

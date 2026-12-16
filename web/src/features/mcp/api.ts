@@ -41,7 +41,6 @@ export interface MCPServer {
   checked_at?: number
   check_error?: string
   check_duration_ms?: number
-  header_names?: string[]
   headers?: Record<string, string>
   enabled: boolean
   url?: string
@@ -50,7 +49,6 @@ export interface MCPServer {
   revision?: string
   has_connection?: boolean
   has_headers: boolean
-  has_client: boolean
 }
 
 export interface MCPPage {

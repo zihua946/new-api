@@ -39,7 +39,6 @@ type ServerView struct {
 	CheckedAt           int64             `json:"checked_at,omitempty"`
 	CheckDurationMS     *int64            `json:"check_duration_ms,omitempty"`
 	CheckError          string            `json:"check_error,omitempty"`
-	HeaderNames         []string          `json:"header_names,omitempty"`
 	Name                string            `json:"name"`
 	Type                string            `json:"type"`
 	GatewayURL          string            `json:"gateway_url"`
@@ -51,7 +50,6 @@ type ServerView struct {
 	Revision            string            `json:"revision,omitempty"`
 	HasHeaders          bool              `json:"has_headers"`
 	HasConnection       bool              `json:"has_connection"`
-	HasClient           bool              `json:"has_client"`
 }
 
 type ServerPage struct {
@@ -110,7 +108,7 @@ func ListServers(userID int, scope string, page int, search string) (*ServerPage
 		view := serverView(&servers[i], byServer[servers[i].ID], base)
 		if scope == "admin" || servers[i].OwnerUserID == userID {
 			view.URL, view.AuthMode, view.Timeout, view.Revision = servers[i].URL, servers[i].AuthMode, servers[i].Timeout, servers[i].ManagementRevision()
-			view.HasHeaders, view.HasClient = servers[i].HeadersCipher != "", servers[i].ClientCipher != ""
+			view.HasHeaders = servers[i].HeadersCipher != ""
 		}
 		result.Items = append(result.Items, view)
 	}
@@ -170,17 +168,13 @@ func ServerDetails(id string, ownerID int) (*ServerView, error) {
 	}
 	view := serverView(server, nil, base)
 	view.URL, view.AuthMode, view.Timeout, view.Revision = server.URL, server.AuthMode, server.Timeout, server.ManagementRevision()
-	view.HasHeaders, view.HasClient = server.HeadersCipher != "", server.ClientCipher != ""
+	view.HasHeaders = server.HeadersCipher != ""
 	if server.HeadersCipher != "" {
 		var headers map[string]string
 		if err = open(server.HeadersCipher, "headers:"+server.ID, &headers); err != nil {
 			return nil, err
 		}
 		view.Headers = headers
-		for name := range headers {
-			view.HeaderNames = append(view.HeaderNames, name)
-		}
-		slices.Sort(view.HeaderNames)
 	}
 	return &view, nil
 }

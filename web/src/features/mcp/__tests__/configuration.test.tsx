@@ -43,11 +43,6 @@ test('creating a server rejects missing fields and submits the entered remote co
   expect(
     screen.queryByRole('combobox', { name: 'Authentication' })
   ).not.toBeInTheDocument()
-  expect(
-    screen.queryByRole('checkbox', {
-      name: 'Configure or replace OAuth client',
-    })
-  ).not.toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Add' }))
   expect(await screen.findAllByRole('alert')).toHaveLength(2)
   expect(onSave).not.toHaveBeenCalled()
@@ -103,19 +98,12 @@ test.each([false, true])(
         gateway_url: 'https://gateway.example/mcp/server',
         has_headers: true,
         headers: { Authorization: 'Bearer upstream-secret' },
-        has_client: true,
       },
     }
     const { rerender } = render(<ServerDialog {...props} />)
     expect(screen.getByRole('textbox', { name: 'Header value' })).toHaveValue(
       'Bearer upstream-secret'
     )
-    expect(
-      screen.queryByRole('button', { name: 'Replace saved headers' })
-    ).not.toBeInTheDocument()
-    expect(
-      screen.queryByRole('button', { name: 'Clear saved headers' })
-    ).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Add Header' })).toBeEnabled()
     expect(screen.getByLabelText('JSON preview')).toHaveTextContent(
       'Bearer upstream-secret'
@@ -193,7 +181,6 @@ test('the connection switch pauses and resumes saved credentials and is disabled
     gateway_url: 'https://gateway.example/mcp/server',
     enabled: true,
     has_headers: false,
-    has_client: true,
     has_connection: true,
     status: 'connected' as const,
     authorization_status: 'authorized' as const,
@@ -239,7 +226,6 @@ test('a server without a saved connection offers a switch but no authorization d
         gateway_url: 'https://gateway.example/mcp/new',
         enabled: true,
         has_headers: false,
-        has_client: false,
         status: 'disconnected',
         has_connection: false,
       }}
@@ -274,8 +260,6 @@ test('changing the upstream URL clears old credentials from the form, preview an
         status: 'connected',
         gateway_url: '/mcp/personal',
         has_headers: true,
-        has_client: false,
-        header_names: ['Authorization'],
         headers: { Authorization: 'Bearer old-secret' },
       }}
     />
@@ -334,7 +318,6 @@ test('deleting the saved header submits an empty object and newly added rows rej
         gateway_url: '/mcp/personal',
         has_headers: true,
         headers: { Authorization: 'Bearer remove-me' },
-        has_client: false,
       }}
     />
   )
@@ -398,7 +381,6 @@ test('personal cards expose edit and removal while market cards offer membership
       authorization_status: 'unauthorized' as const,
       gateway_url: '/mcp/personal',
       has_headers: false,
-      has_client: false,
       has_connection: true,
     },
     market: false,
@@ -453,7 +435,6 @@ test('editing waits for fresh backend configuration before showing a cached serv
     timeout: 60,
     revision: 'old',
     has_headers: false,
-    has_client: false,
     enabled: true,
     status: 'connected',
     type: 'streamable-http',
@@ -522,7 +503,6 @@ test('read-only details allow copying the gateway URL and omit connection action
         authorization_status: 'authorized',
         has_connection: true,
         has_headers: true,
-        has_client: false,
         url: 'https://upstream.example/mcp',
         gateway_url: 'https://gateway.example/mcp/personal',
         headers: { Authorization: 'Bearer upstream-secret' },
@@ -536,9 +516,6 @@ test('read-only details allow copying the gateway URL and omit connection action
   ).not.toBeInTheDocument()
   expect(
     screen.queryByRole('button', { name: 'Check connection' })
-  ).not.toBeInTheDocument()
-  expect(
-    screen.queryByRole('button', { name: 'Reconnect' })
   ).not.toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Copy gateway URL' }))
   await waitFor(() =>
@@ -568,7 +545,6 @@ test.each([
           check_status: checkStatus,
           gateway_url: 'https://gateway.example/mcp/server',
           has_headers: false,
-          has_client: false,
         }}
         onClose={vi.fn()}
       />
@@ -593,7 +569,6 @@ test.each(['success', 'failure'] as const)(
       timeout: 60,
       revision: 'original',
       has_headers: false,
-      has_client: false,
       enabled: true,
       status: 'connected',
       type: 'streamable-http',

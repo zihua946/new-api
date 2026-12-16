@@ -81,11 +81,6 @@ afterEach(() => {
 
 it.each([
   [
-    'mcp.integration.token',
-    'MCP integration token issuance',
-    'MCP 集成令牌签发',
-  ],
-  [
     'mcp.integration.request',
     'MCP integration authorization request',
     'MCP 集成授权请求',
