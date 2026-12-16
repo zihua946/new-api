@@ -19,16 +19,13 @@ For commercial licensing, please contact support@quantumnous.com
 import { RefreshCw } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { TimestampCell } from '@/components/activity-time-cell'
 import { CopyButton } from '@/components/copy-button'
 import { Dialog } from '@/components/dialog'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
-import { toIntlLocale } from '@/i18n/languages'
-import { formatNumber } from '@/lib/format'
 
 import type { MCPServer } from './api'
-import { useConnectionHealth } from './use-connection-health'
+import { useConnectionStatus } from './use-connection-status'
 
 export function ConnectionDetails(props: {
   server: MCPServer
@@ -36,23 +33,11 @@ export function ConnectionDetails(props: {
   onCheck?: () => void
   onDeleteAuthorization?: () => void
   pending?: boolean
-  checking?: boolean
+  checkStatus?: 'idle' | 'pending' | 'success' | 'error'
 }) {
-  const { t, i18n } = useTranslation()
-  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const health = useConnectionHealth(props.server)
-  let authorization = t('Not authorized')
-  if (props.server.authorization_status === 'authorized') {
-    authorization = t('Authorized')
-  }
-  if (props.server.authorization_status === 'not_required') {
-    authorization = t('No authorization required')
-  }
-  if (props.server.authorization_status === 'reauthorize') {
-    authorization = t('Authorization required again')
-  }
-  const connection =
-    props.server.status === 'connected' ? t('Connected') : t('Not connected')
+  const { t } = useTranslation()
+  const status = useConnectionStatus(props.server)
+  const checking = props.checkStatus === 'pending'
   return (
     <Dialog
       open
@@ -77,75 +62,51 @@ export function ConnectionDetails(props: {
       }
     >
       <div className='flex flex-col gap-4'>
-        <dl className='grid grid-cols-2 gap-3 text-sm'>
-          <dt>{t('Authorization status')}</dt>
-          <dd>{authorization}</dd>
+        <dl className='flex flex-wrap items-center justify-between gap-3 text-sm'>
           <dt>{t('Connection status')}</dt>
           <dd aria-label={t('Connection status')} aria-live='polite'>
-            {connection}
+            <StatusBadge
+              type='text'
+              variant={status.variant}
+              icon={status.icon}
+              copyable={false}
+            >
+              {status.label}
+            </StatusBadge>
           </dd>
         </dl>
-        <section
-          aria-label={t('Connection health')}
-          className='bg-muted/50 flex flex-col gap-2 rounded-xl p-3 text-sm'
-        >
-          <div className='flex flex-wrap items-center justify-between gap-2'>
-            <div
-              className='flex min-w-0 flex-wrap items-center gap-2'
-              aria-live='polite'
-            >
-              <span>{t('Connection health')}</span>
-              <StatusBadge
-                type='text'
-                variant={health.variant}
-                icon={health.icon}
-                copyable={false}
-                className='leading-normal whitespace-normal'
+        {props.onDeleteAuthorization &&
+          props.server.status === 'reauthorize' && (
+            <p className='text-muted-foreground text-sm'>
+              {t(
+                'Delete the saved authorization, then reconnect to authorize again.'
+              )}
+            </p>
+          )}
+        {props.onCheck &&
+          props.server.enabled &&
+          props.server.status === 'connected' && (
+            <div className='flex flex-wrap items-center gap-2 text-sm'>
+              <Button
+                size='sm'
+                variant='outline'
+                onClick={props.onCheck}
+                disabled={props.pending}
+                aria-busy={checking}
               >
-                <span className='text-foreground'>{health.label}</span>
-              </StatusBadge>
-            </div>
-            {props.onCheck &&
-              props.server.enabled &&
-              props.server.status === 'connected' && (
-                <Button
-                  size='sm'
-                  variant='outline'
-                  onClick={props.onCheck}
-                  disabled={props.pending}
-                  aria-busy={props.checking}
-                >
-                  <RefreshCw
-                    data-icon='inline-start'
-                    aria-hidden='true'
-                    className={
-                      props.checking ? 'motion-safe:animate-spin' : undefined
-                    }
-                  />
-                  {props.checking
-                    ? t('Checking connection…')
-                    : t('Check connection')}
-                </Button>
-              )}
-          </div>
-          {!!props.server.checked_at && (
-            <div className='text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1 text-xs'>
-              <span>{t('Last check time')}</span>
-              <TimestampCell
-                timestamp={props.server.checked_at}
-                format='absolute'
-                justNowLabel={t('Just now')}
-              />
-              {props.server.check_duration_ms != null && (
-                <span className='border-l pl-2 tabular-nums'>
-                  {t('{{value}} ms', {
-                    value: formatNumber(props.server.check_duration_ms, locale),
-                  })}
-                </span>
-              )}
+                <RefreshCw
+                  data-icon='inline-start'
+                  aria-hidden='true'
+                  className={checking ? 'motion-safe:animate-spin' : undefined}
+                />
+                {checking ? t('Checking connection…') : t('Check connection')}
+              </Button>
+              <span role='status'>
+                {props.checkStatus === 'success' && t('Connection successful')}
+                {props.checkStatus === 'error' && t('Check failed')}
+              </span>
             </div>
           )}
-        </section>
         <div className='flex min-w-0 items-center gap-2'>
           <code className='min-w-0 flex-1 text-xs break-all'>
             {props.server.gateway_url}

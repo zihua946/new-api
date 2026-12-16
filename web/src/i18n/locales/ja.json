@@ -1974,6 +1974,7 @@
     "Degraded performance recently": "最近パフォーマンスが低下しています",
     "Delete": "削除",
     "Delete (": "削除 (",
+    "Delete the saved authorization, then reconnect to authorize again.": "保存済みの認可を削除し、再接続してもう一度認可してください。",
     "Delete {{count}} API key(s)?": "{{count}}個のAPIキーを削除しますか？",
     "Delete {{count}} models?": "{{count}} 件のモデルを削除しますか？",
     "Delete {{count}} redemption codes?": "{{count}} 件の引き換えコードを削除しますか？",

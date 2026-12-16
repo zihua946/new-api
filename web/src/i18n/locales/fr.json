@@ -1974,6 +1974,7 @@
     "Degraded performance recently": "Performances dégradées récemment",
     "Delete": "Supprimer",
     "Delete (": "Supprimer (",
+    "Delete the saved authorization, then reconnect to authorize again.": "Supprimez l’autorisation enregistrée, puis reconnectez-vous pour autoriser à nouveau l’accès.",
     "Delete {{count}} API key(s)?": "Supprimer {{count}} clé(s) API ?",
     "Delete {{count}} models?": "Supprimer {{count}} modèles ?",
     "Delete {{count}} redemption codes?": "Supprimer {{count}} codes d’échange ?",

@@ -1974,6 +1974,7 @@
     "Degraded performance recently": "Недавно наблюдалось снижение производительности",
     "Delete": "Удалить",
     "Delete (": "Удалить (",
+    "Delete the saved authorization, then reconnect to authorize again.": "Удалите сохранённое разрешение и подключитесь заново, чтобы снова предоставить доступ.",
     "Delete {{count}} API key(s)?": "Удалить {{count}} API-ключ(а/ей)?",
     "Delete {{count}} models?": "Удалить {{count}} моделей?",
     "Delete {{count}} redemption codes?": "Удалить коды погашения ({{count}})?",

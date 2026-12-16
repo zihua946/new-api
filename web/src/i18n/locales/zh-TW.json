@@ -1974,6 +1974,7 @@
     "Degraded performance recently": "近期性能有所下降",
     "Delete": "刪除",
     "Delete (": "刪除 (",
+    "Delete the saved authorization, then reconnect to authorize again.": "請先刪除已儲存的授權，再重新連線並授權。",
     "Delete {{count}} API key(s)?": "刪除 {{count}} 個 API 金鑰？",
     "Delete {{count}} models?": "刪除 {{count}} 個模型？",
     "Delete {{count}} redemption codes?": "刪除 {{count}} 個兌換碼？",

@@ -1974,6 +1974,7 @@
     "Degraded performance recently": "Hiệu năng gần đây bị giảm",
     "Delete": "Xóa",
     "Delete (": "Xóa (",
+    "Delete the saved authorization, then reconnect to authorize again.": "Xóa quyền đã lưu rồi kết nối lại để cấp quyền lần nữa.",
     "Delete {{count}} API key(s)?": "Xóa {{count}} khóa API?",
     "Delete {{count}} models?": "Xóa {{count}} mô hình?",
     "Delete {{count}} redemption codes?": "Xóa {{count}} mã quy đổi?",

@@ -179,6 +179,7 @@ function MarketplaceCatalog() {
   const personal = servers.filter((server) => server.source === 'personal')
   const market = servers.filter((server) => server.source !== 'personal')
   const detailServer = servers.find((server) => server.id === details)
+  const checkPath = `/api/mcp/connections/${details}/check`
   const renderServer = (server: MCPServer) => (
     <ServerCard
       key={server.id}
@@ -193,6 +194,10 @@ function MarketplaceCatalog() {
         })
       }
       onToggle={(enabled) => {
+        if (enabled && server.status === 'reauthorize') {
+          setDetails(server.id)
+          return
+        }
         const connect = enabled && server.status !== 'paused'
         mutation.mutate({
           method: connect ? 'POST' : 'PUT',
@@ -431,18 +436,16 @@ function MarketplaceCatalog() {
                     })
                 : undefined
             }
-            checking={
-              pending &&
-              mutation.variables?.path ===
-                `/api/mcp/connections/${detailServer.id}/check`
+            checkStatus={
+              mutation.variables?.path === checkPath
+                ? mutation.status
+                : undefined
             }
-            onCheck={() =>
-              mutation.mutate({
-                method: 'POST',
-                path: `/api/mcp/connections/${detailServer.id}/check`,
-              })
-            }
-            onClose={() => setDetails(null)}
+            onCheck={() => mutation.mutate({ method: 'POST', path: checkPath })}
+            onClose={() => {
+              setDetails(null)
+              if (!pending) mutation.reset()
+            }}
           />
         )}
         <ConfirmDialog

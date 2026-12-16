@@ -518,33 +518,29 @@ test('read-only details allow copying the gateway URL and omit connection action
 })
 
 test.each([
-  ['connected', 'error', 'Connected'],
-  ['paused', 'ok', 'Not connected'],
-  ['disconnected', 'ok', 'Not connected'],
-  ['reauthorize', 'ok', 'Not connected'],
-  ['unavailable', 'ok', 'Not connected'],
-] as const)(
-  'connection details for %s ignore the previous %s check and show %s',
-  (status, checkStatus, expected) => {
-    render(
-      <ConnectionDetails
-        server={{
-          id: 'server',
-          name: 'Tools',
-          type: 'streamable-http',
-          enabled: true,
-          status,
-          check_status: checkStatus,
-          gateway_url: 'https://gateway.example/mcp/server',
-        }}
-        onClose={vi.fn()}
-      />
-    )
-    expect(
-      screen.getByRole('definition', { name: 'Connection status' })
-    ).toHaveTextContent(expected)
-  }
-)
+  ['connected', 'Connected'],
+  ['paused', 'Paused'],
+  ['disconnected', 'Not connected'],
+  ['reauthorize', 'Authorization required again'],
+  ['unavailable', 'Service unavailable'],
+] as const)('connection details for %s show %s', (status, expected) => {
+  render(
+    <ConnectionDetails
+      server={{
+        id: 'server',
+        name: 'Tools',
+        type: 'streamable-http',
+        enabled: true,
+        status,
+        gateway_url: 'https://gateway.example/mcp/server',
+      }}
+      onClose={vi.fn()}
+    />
+  )
+  expect(
+    screen.getByRole('definition', { name: 'Connection status' })
+  ).toHaveTextContent(expected)
+})
 
 test.each(['success', 'failure'] as const)(
   'a background details refresh ending in %s preserves the draft and original revision',

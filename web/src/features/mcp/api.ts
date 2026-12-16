@@ -37,10 +37,6 @@ export interface MCPServer {
     | 'unauthorized'
     | 'authorized'
     | 'reauthorize'
-  check_status?: 'unknown' | 'ok' | 'error'
-  checked_at?: number
-  check_error?: string
-  check_duration_ms?: number
   headers?: Record<string, string>
   enabled: boolean
   url?: string

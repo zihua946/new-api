@@ -25,7 +25,7 @@ import { cn } from '@/lib/utils'
 
 import type { MCPServer } from './api'
 import { MCPConnectionControls } from './connection-controls'
-import { useConnectionHealth } from './use-connection-health'
+import { useConnectionStatus } from './use-connection-status'
 
 interface ServerCardProps {
   server: MCPServer
@@ -41,7 +41,7 @@ interface ServerCardProps {
 export function ServerCard(props: ServerCardProps) {
   const { t } = useTranslation()
   const personal = props.server.source === 'personal'
-  const health = useConnectionHealth(props.server)
+  const status = useConnectionStatus(props.server)
   const hoverAction =
     'opacity-100 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100'
   return (
@@ -54,12 +54,12 @@ export function ServerCard(props: ServerCardProps) {
         {!props.market && (
           <span
             role='img'
-            aria-label={health.label}
+            aria-label={status.label}
             className={cn(
               'border-background absolute -top-1 -right-1 size-3 rounded-full border-2',
-              health.variant === 'neutral'
+              status.variant === 'neutral'
                 ? 'bg-muted-foreground'
-                : dotColorMap[health.variant]
+                : dotColorMap[status.variant]
             )}
           />
         )}
@@ -75,13 +75,13 @@ export function ServerCard(props: ServerCardProps) {
         {!props.market && (
           <div className='mt-1 flex'>
             <StatusBadge
-              variant={health.variant}
-              icon={health.icon}
+              variant={status.variant}
+              icon={status.icon}
               type='text'
               className='text-xs leading-normal break-words whitespace-normal'
               copyable={false}
             >
-              <span className='text-foreground'>{health.label}</span>
+              <span className='text-foreground'>{status.label}</span>
             </StatusBadge>
           </div>
         )}

@@ -18,9 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import {
   CircleCheck,
-  CircleDashed,
   CirclePause,
-  CircleX,
   KeyRound,
   Unplug,
   type LucideIcon,
@@ -31,15 +29,13 @@ import type { StatusVariant } from '@/components/status-badge'
 
 import type { MCPServer } from './api'
 
-interface ConnectionHealth {
-  variant: Extract<StatusVariant, 'neutral' | 'success' | 'warning' | 'danger'>
+interface ConnectionStatus {
+  variant: Extract<StatusVariant, 'neutral' | 'success' | 'warning'>
   icon: LucideIcon
   label: string
 }
 
-// The switch controls access. A failed probe must remain visible while access
-// is enabled, and a previous successful check cannot override a pause.
-export function useConnectionHealth(server: MCPServer): ConnectionHealth {
+export function useConnectionStatus(server: MCPServer): ConnectionStatus {
   const { t } = useTranslation()
   if (server.status === 'unavailable' || !server.enabled) {
     return { variant: 'neutral', icon: Unplug, label: t('Service unavailable') }
@@ -47,24 +43,15 @@ export function useConnectionHealth(server: MCPServer): ConnectionHealth {
   if (server.status === 'paused') {
     return { variant: 'neutral', icon: CirclePause, label: t('Paused') }
   }
-  if (
-    server.status === 'reauthorize' ||
-    (server.status === 'disconnected' && server.check_error === 'authorization')
-  ) {
+  if (server.status === 'reauthorize') {
     return {
       variant: 'warning',
       icon: KeyRound,
       label: t('Authorization required again'),
     }
   }
-  if (server.check_status === 'error') {
-    return { variant: 'danger', icon: CircleX, label: t('Check failed') }
+  if (server.status === 'connected') {
+    return { variant: 'success', icon: CircleCheck, label: t('Connected') }
   }
-  if (server.status === 'disconnected') {
-    return { variant: 'neutral', icon: Unplug, label: t('Not connected') }
-  }
-  if (server.check_status === 'ok') {
-    return { variant: 'success', icon: CircleCheck, label: t('Healthy') }
-  }
-  return { variant: 'neutral', icon: CircleDashed, label: t('Not checked') }
+  return { variant: 'neutral', icon: Unplug, label: t('Not connected') }
 }

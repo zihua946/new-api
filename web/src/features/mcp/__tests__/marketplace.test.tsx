@@ -74,7 +74,6 @@ const market = {
   type: 'streamable-http',
   status: 'disconnected',
   authorization_status: 'unauthorized',
-  check_status: 'unknown',
   has_connection: false,
   gateway_url: 'https://gateway.example/mcp/market',
 }
@@ -309,7 +308,7 @@ test.each(['personal', 'marketplace'])(
       })
     )
     await user.click(dialog.getByRole('button', { name: 'Delete' }))
-    expect(await details.findByText('Not authorized')).toBeVisible()
+    expect(await details.findByText('Not connected')).toBeVisible()
     expect(request).toHaveBeenCalledOnce()
     expect(request).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -864,6 +863,9 @@ test('a manual check displays its result without storing a second connection sta
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   )
   expect(row.getByRole('img', { name: 'Connected' })).toHaveClass('bg-success')
+  await user.click(row.getByRole('button', { name: market.name }))
+  const reopened = within(await screen.findByRole('dialog'))
+  expect(reopened.queryByText('Connection successful')).not.toBeInTheDocument()
 })
 
 test('an invalid grant opens details for explicit deletion without starting OAuth', async () => {
