@@ -109,15 +109,15 @@ func connectionAuthorization(server *model.MCPServer, row *model.MCPUserConnecti
 		}
 		return "unauthorized"
 	}
+	if row.AuthStatus == "reauthorize" {
+		return "reauthorize"
+	}
 	if row.GrantCipher != "" {
 		var grant OAuthGrant
 		if open(row.GrantCipher, "grant:"+row.ID, &grant) != nil || grant.state(time.Now()) == grantReauthorizationRequired {
 			return "reauthorize"
 		}
 		return "authorized"
-	}
-	if row.AuthStatus == "reauthorize" {
-		return "reauthorize"
 	}
 	// Legacy active connections without OAuth may lack an explicit auth status.
 	if server.AuthMode != "oauth" && (row.AuthStatus == "none" || row.AuthStatus == "" && row.Enabled) {
@@ -212,6 +212,10 @@ func startConnection(ctx context.Context, serverID string, identity model.AuthSe
 		}
 		return &ConnectResult{}, enableApprovedConnection(membership)
 	}
+	// A rejected grant stays blocked until its owner explicitly removes it.
+	if membership.GrantCipher != "" {
+		return nil, fail(http.StatusConflict, "Authorize this MCP server again.")
+	}
 	// Only a connection awaiting authorization can supply a tool challenge.
 	// Ignore stale challenges after revocation or a configuration change.
 	var challenge *oauthChallenge
@@ -223,7 +227,6 @@ func startConnection(ctx context.Context, serverID string, identity model.AuthSe
 	}
 	var meta *discovery
 	var probe protocolProbe
-	start := time.Now()
 	probeCtx, cancel := context.WithTimeout(ctx, time.Duration(server.Timeout)*time.Second)
 	defer cancel()
 	oauthRequired := server.AuthMode == "oauth"
@@ -240,14 +243,10 @@ func startConnection(ctx context.Context, serverID string, identity model.AuthSe
 			meta, err = discoverOAuth(probeCtx, server, challenge, headers)
 		}
 		if err != nil {
-			if ctx.Err() == nil && membership.ServerRevision == server.Revision {
-				_ = model.UpdateMCPConnection(membership, checkUpdates(start, err))
-			}
 			return nil, err
 		}
 	}
 	var client *OAuthClient
-	previousServerRevision := server.Revision
 	if oauthRequired {
 		client, err = oauthClient(ctx, server, meta)
 		if err != nil {
@@ -257,18 +256,9 @@ func startConnection(ctx context.Context, serverID string, identity model.AuthSe
 	if err = validateConnectionOwner(identity, integration); err != nil {
 		return nil, err
 	}
-	// UpdateMCPConnection checks the original revisions in the write. Only a
-	// client rotation changes them as part of this operation.
+	// Registration can change the server revision. Keep the original
+	// membership revision so a concurrent pause, deletion or callback wins.
 	row := membership
-	if server.Revision != previousServerRevision {
-		row, err = model.GetMCPConnection(identity.UserID, server.ID)
-		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, DatabaseUnavailable()
-		}
-		if err != nil || row.ID != membership.ID {
-			return nil, model.ErrMCPConflict
-		}
-	}
 	row.ServerRevision = server.Revision
 	revision := uuid.NewString()
 	authStatus := "none"
@@ -281,8 +271,8 @@ func startConnection(ctx context.Context, serverID string, identity model.AuthSe
 	}
 	updates := map[string]any{
 		"server_revision": server.Revision, "revision": revision, "enabled": !oauthRequired,
-		"grant_cipher": "", "refresh_claim": "", "refresh_until": 0, "auth_status": authStatus,
-		"challenge_cipher": challengeCipher, "checked_at": 0, "check_duration_ms": nil, "check_error": "",
+		"auth_status":      authStatus,
+		"challenge_cipher": challengeCipher,
 	}
 	if err = model.UpdateMCPConnection(row, updates); err != nil {
 		return nil, err
@@ -386,7 +376,7 @@ func CompleteConnection(ctx context.Context, serverID, state, cookie, code, issu
 	grant := OAuthGrant{Client: flow.Client, Meta: flow.Meta.tokenTarget}
 	err = exchangeToken(ctx, &grant, url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {callback}, "code_verifier": {flow.Verifier}})
 	if err != nil {
-		if _, repairErr := invalidateRejectedOAuthClient(ctx, server.ID, server.Revision, flow.Client, err); repairErr != nil {
+		if repairErr := invalidateRejectedOAuthClient(ctx, server.ID, server.Revision, flow.Client, err); repairErr != nil {
 			return result, repairErr
 		}
 		return result, err
@@ -398,7 +388,7 @@ func CompleteConnection(ctx context.Context, serverID, state, cookie, code, issu
 	if err != nil {
 		return result, err
 	}
-	updates := map[string]any{"enabled": true, "grant_cipher": encrypted, "challenge_cipher": "", "auth_status": "oauth", "checked_at": 0, "check_duration_ms": nil, "check_error": ""}
+	updates := map[string]any{"enabled": true, "revision": uuid.NewString(), "grant_cipher": encrypted, "challenge_cipher": "", "auth_status": "oauth"}
 	err = model.UpdateMCPConnection(current, updates)
 	return result, err
 }
@@ -568,13 +558,6 @@ func refreshGrant(row model.MCPUserConnection, force bool) (any, error) {
 	current.RefreshClaim = claim
 	err = exchangeToken(ctx, &grant, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {grant.RefreshToken}})
 	if err != nil {
-		invalidated, repairErr := invalidateRejectedOAuthClient(ctx, current.ServerID, current.ServerRevision, grant.Client, err)
-		if repairErr != nil {
-			return nil, repairErr
-		}
-		if invalidated {
-			return nil, fail(403, "Authorize this MCP server again.")
-		}
 		var failure *Failure
 		rejected := errors.As(err, &failure) && failure.oauthError == "invalid_grant"
 		saved := current.GrantCipher
@@ -592,6 +575,11 @@ func refreshGrant(row model.MCPUserConnection, force bool) (any, error) {
 		}
 		if rejected {
 			return nil, fail(403, "Authorize this MCP server again.")
+		}
+		if failure != nil && failure.oauthError == "invalid_client" {
+			if repairErr := invalidateRejectedOAuthClient(ctx, current.ServerID, current.ServerRevision, grant.Client, failure); repairErr != nil {
+				return nil, repairErr
+			}
 		}
 		if failure != nil && (failure.Status == 400 || failure.Status == 401 || failure.Status == 403) {
 			return nil, fail(http.StatusBadGateway, "MCP authorization request was rejected.")

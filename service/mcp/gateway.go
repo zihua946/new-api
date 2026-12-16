@@ -229,7 +229,7 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc, streams *s
 				response.Body.Close()
 				challenge := authorizationChallenge(response.StatusCode, response.Header)
 				if challenge != nil && (server.AuthMode == "auto" || server.AuthMode == "oauth") {
-					renewed, err := handleAuthorizationChallenge(ctx, row, challenge, refresh, nil)
+					renewed, err := handleAuthorizationChallenge(ctx, row, challenge, refresh)
 					if err != nil {
 						return err
 					}
@@ -318,7 +318,7 @@ func activeConnection(ctx context.Context, userID int, serverID, gatewayPath str
 		denied = http.StatusConflict
 	}
 	// The token path decrypts live grants once and handles expiry and refresh.
-	if !row.Enabled || row.ServerRevision != server.Revision || row.GrantCipher == "" {
+	if !row.Enabled || row.ServerRevision != server.Revision || row.GrantCipher == "" || row.AuthStatus == "reauthorize" {
 		switch connectionAuthorization(server, row) {
 		case "authorized", "not_required":
 			if !row.Enabled {

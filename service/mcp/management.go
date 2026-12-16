@@ -35,10 +35,7 @@ type ServerView struct {
 	Source              string            `json:"source"`
 	Description         string            `json:"description"`
 	AuthorizationStatus string            `json:"authorization_status"`
-	CheckStatus         string            `json:"check_status"`
-	CheckedAt           int64             `json:"checked_at,omitempty"`
-	CheckDurationMS     *int64            `json:"check_duration_ms,omitempty"`
-	CheckError          string            `json:"check_error,omitempty"`
+	CheckStatus         string            `json:"check_status"` // Legacy clients require this field. Checks are now request-scoped.
 	Name                string            `json:"name"`
 	Type                string            `json:"type"`
 	GatewayURL          string            `json:"gateway_url"`
@@ -100,7 +97,7 @@ func ListServers(userID int, scope string, page int, search string) (*ServerPage
 			ids = append(ids, server.ID)
 		}
 		var connections []model.MCPUserConnection
-		if err = model.DB.Select("id", "server_id", "server_revision", "enabled", "auth_status", "grant_cipher", "checked_at", "check_duration_ms", "check_error").
+		if err = model.DB.Select("id", "server_id", "server_revision", "enabled", "auth_status", "grant_cipher").
 			Where("user_id = ? AND server_id IN ?", userID, ids).Find(&connections).Error; err != nil {
 			return nil, DatabaseUnavailable()
 		}
@@ -130,17 +127,6 @@ func serverView(server *model.MCPServer, row *model.MCPUserConnection, base stri
 	}
 	if row != nil {
 		view.HasConnection = true
-		if row.CheckedAt > 0 && row.ServerRevision == server.Revision {
-			view.CheckedAt, view.CheckDurationMS = row.CheckedAt, row.CheckDurationMS
-			view.CheckStatus = "ok"
-			if row.CheckError != "" {
-				view.CheckStatus = "error"
-				view.CheckError = "failed"
-				if row.CheckError == "authorization" {
-					view.CheckError = "authorization"
-				}
-			}
-		}
 		view.AuthorizationStatus = connectionAuthorization(server, row)
 		switch view.AuthorizationStatus {
 		case "authorized", "not_required":

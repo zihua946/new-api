@@ -131,7 +131,8 @@ func authorizationChallenge(status int, headers http.Header) *oauthChallenge {
 
 // Only a Bearer invalid_token challenge can trigger renewal of a saved grant.
 // Neither the challenge's scope nor its metadata can redirect a refresh.
-func handleAuthorizationChallenge(ctx context.Context, row *model.MCPUserConnection, challenge *oauthChallenge, refreshed bool, checkDurationMS *int64) (refreshedToken, error) {
+func handleAuthorizationChallenge(ctx context.Context, row *model.MCPUserConnection, challenge *oauthChallenge, refreshed bool) (refreshedToken, error) {
+	var encrypted string
 	if row.GrantCipher != "" {
 		if !challenge.invalidToken {
 			return refreshedToken{}, nil
@@ -149,13 +150,15 @@ func handleAuthorizationChallenge(ctx context.Context, row *model.MCPUserConnect
 			}
 			return refreshConnectionToken(ctx, *row, true)
 		}
+	} else {
+		// Only an anonymous handshake can initiate a first authorization.
+		var err error
+		encrypted, err = seal(challenge, "challenge:"+row.ID)
+		if err != nil {
+			return refreshedToken{}, err
+		}
 	}
-	// Anonymous handshakes and rejected non-refreshable grants need OAuth.
-	encrypted, err := seal(challenge, "challenge:"+row.ID)
-	if err != nil {
-		return refreshedToken{}, err
-	}
-	if err = model.RecordMCPAuthorizationChallenge(row, encrypted, checkDurationMS); err != nil {
+	if err := model.RecordMCPAuthorizationChallenge(row, encrypted); err != nil {
 		return refreshedToken{}, err
 	}
 	return refreshedToken{}, fail(http.StatusForbidden, "Authorize this MCP server again.")
@@ -273,12 +276,11 @@ var registrations singleflight.Group
 // Invalidate only gateway-managed clients explicitly rejected by the token
 // endpoint. The revision and identity checks protect a replacement registration
 // from late failures. Manual client credentials require administrator repair.
-func invalidateRejectedOAuthClient(ctx context.Context, serverID, revision string, rejected OAuthClient, cause error) (bool, error) {
+func invalidateRejectedOAuthClient(ctx context.Context, serverID, revision string, rejected OAuthClient, cause error) error {
 	var failure *Failure
-	if !errors.As(cause, &failure) || failure.oauthError != "invalid_client" {
-		return false, nil
+	if !rejected.Registered || !errors.As(cause, &failure) || failure.oauthError != "invalid_client" {
+		return nil
 	}
-	invalidated := false
 	_, err := model.WithMCPClientRegistration(ctx, serverID, revision, func(server *model.MCPServer) (string, error) {
 		if server.ClientCipher == "" {
 			return "", nil
@@ -290,10 +292,9 @@ func invalidateRejectedOAuthClient(ctx context.Context, serverID, revision strin
 		if !stored.Registered || stored.ID != rejected.ID || stored.Issuer != rejected.Issuer || stored.Secret != rejected.Secret || stored.Method != rejected.Method {
 			return server.ClientCipher, nil
 		}
-		invalidated = true
 		return "", nil
 	})
-	return invalidated, err
+	return err
 }
 
 type oauthClientRegistration struct {

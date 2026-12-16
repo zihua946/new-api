@@ -248,7 +248,9 @@ func WithMCPClientRegistration(ctx context.Context, id, revision string, update 
 	err = DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		current.EditRevision = uuid.NewString()
 		updates := map[string]any{"client_cipher": encrypted, "edit_revision": current.EditRevision}
-		if current.ClientCipher != "" {
+		// Evicting a rejected registration affects future logins only. Each
+		// grant contains its own client. A change of issuer still fences old grants.
+		if current.ClientCipher != "" && encrypted != "" {
 			current.Revision = uuid.NewString()
 			updates["revision"] = current.Revision
 		}
@@ -268,11 +270,6 @@ func WithMCPClientRegistration(ctx context.Context, id, revision string, update 
 		}
 		if result.RowsAffected != 1 {
 			return ErrMCPConflict
-		}
-		if current.ClientCipher != "" {
-			return tx.Model(&MCPUserConnection{}).Where("server_id = ?", id).Updates(map[string]any{
-				"enabled": false, "grant_cipher": "", "revision": uuid.NewString(), "refresh_claim": "", "refresh_until": 0,
-			}).Error
 		}
 		return nil
 	})
@@ -302,20 +299,20 @@ func UpdateMCPConnection(row *MCPUserConnection, updates map[string]any) error {
 }
 
 // A refresh replaces the grant without changing the MCP session revision.
-// Only the rejected grant may be cleared, and never while it is being rotated.
-func RecordMCPAuthorizationChallenge(row *MCPUserConnection, challengeCipher string, checkDurationMS *int64) error {
-	now := time.Now().Unix()
+// A delayed denial must not disable a newer grant or interrupt rotation.
+func RecordMCPAuthorizationChallenge(row *MCPUserConnection, challengeCipher string) error {
 	query := DB.Where("enabled = ?", true)
+	status := "oauth"
 	if row.GrantCipher != "" {
+		status = "reauthorize"
 		query = query.Where("grant_cipher = ?", row.GrantCipher).
-			Where("refresh_claim = ? OR refresh_claim IS NULL OR refresh_until < ?", "", now)
+			Where("refresh_claim = ? OR refresh_claim IS NULL OR refresh_until < ?", "", time.Now().Unix())
 	} else {
 		query = query.Where("grant_cipher = ? OR grant_cipher IS NULL", "")
 	}
 	return updateMCPConnection(query, row, map[string]any{
-		"enabled": false, "auth_status": "oauth", "challenge_cipher": challengeCipher,
-		"grant_cipher": "", "revision": uuid.NewString(), "refresh_claim": "", "refresh_until": 0,
-		"checked_at": now, "check_duration_ms": checkDurationMS, "check_error": "authorization",
+		"enabled": false, "auth_status": status, "challenge_cipher": challengeCipher,
+		"revision": uuid.NewString(), "refresh_claim": "", "refresh_until": 0,
 	})
 }
 
@@ -345,9 +342,11 @@ func FinishMCPRefresh(ctx context.Context, row *MCPUserConnection, grantCipher s
 	if row.RefreshClaim == "" {
 		return ErrMCPConflict
 	}
-	updates := map[string]any{"grant_cipher": grantCipher, "refresh_claim": "", "refresh_until": 0}
+	updates := map[string]any{"refresh_claim": "", "refresh_until": 0}
 	if rejected {
-		updates["grant_cipher"], updates["enabled"], updates["auth_status"] = "", false, "reauthorize"
+		updates["revision"], updates["enabled"], updates["auth_status"] = uuid.NewString(), false, "reauthorize"
+	} else {
+		updates["grant_cipher"] = grantCipher
 	}
 	// An administrator can temporarily disable a server during rotation.
 	// Persist the new refresh token even then. Callers recheck enabled before use.
