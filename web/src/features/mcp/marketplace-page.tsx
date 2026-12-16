@@ -207,7 +207,11 @@ function MarketplaceCatalog() {
       }}
       onRemove={() => setConfirming({ server, action: 'remove' })}
       onEdit={() => setEditing(server.id)}
-      onDetails={() => setDetails(server.id)}
+      onDetails={() => {
+        // A previous check may have finished while the dialog was closed.
+        if (!pending) mutation.reset()
+        setDetails(server.id)
+      }}
     />
   )
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -442,10 +446,7 @@ function MarketplaceCatalog() {
                 : undefined
             }
             onCheck={() => mutation.mutate({ method: 'POST', path: checkPath })}
-            onClose={() => {
-              setDetails(null)
-              if (!pending) mutation.reset()
-            }}
+            onClose={() => setDetails(null)}
           />
         )}
         <ConfirmDialog

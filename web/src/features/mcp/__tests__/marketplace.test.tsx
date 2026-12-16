@@ -824,7 +824,7 @@ test('a manual check displays its result without storing a second connection sta
     data: { success: true, data: { items: [server], total: 1, mine_total: 1 } },
   })
   let finish!: () => void
-  const release = new Promise<void>((resolve) => {
+  let release = new Promise<void>((resolve) => {
     finish = resolve
   })
   const request = vi.spyOn(api, 'request').mockImplementation(async () => {
@@ -866,6 +866,22 @@ test('a manual check displays its result without storing a second connection sta
   await user.click(row.getByRole('button', { name: market.name }))
   const reopened = within(await screen.findByRole('dialog'))
   expect(reopened.queryByText('Connection successful')).not.toBeInTheDocument()
+
+  // Closing a dialog does not cancel a check or permit a concurrent change.
+  release = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  await user.click(reopened.getByRole('button', { name: 'Check connection' }))
+  await user.keyboard('{Escape}')
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  )
+  expect(row.getByRole('switch')).toBeDisabled()
+  finish()
+  await waitFor(() => expect(row.getByRole('switch')).toBeEnabled())
+  await user.click(row.getByRole('button', { name: market.name }))
+  const latest = within(await screen.findByRole('dialog'))
+  expect(latest.queryByText('Connection successful')).not.toBeInTheDocument()
 })
 
 test('an invalid grant opens details for explicit deletion without starting OAuth', async () => {
