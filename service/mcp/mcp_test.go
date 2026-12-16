@@ -123,6 +123,7 @@ type upstream struct {
 	GrantedScope          string
 	ResourceScopes        []string
 	RejectAccess          atomic.Bool
+	RejectInitialAccess   bool
 	ClientReads           atomic.Int32
 	ManagementStatus      int
 	ManagementError       string
@@ -175,6 +176,11 @@ func mockUpstream(t *testing.T) *upstream {
 					up.ToolRequests.Add(1)
 				}
 			}
+			if up.RejectInitialAccess && r.Header.Get("Authorization") == "Bearer upstream-access" {
+				w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token", scope="extra", resource_metadata="https://unused.invalid/metadata"`)
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
 			if up.RejectAccess.Load() || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer upstream-") {
 				w.Header().Set("WWW-Authenticate", `Basic realm="unused", Bearer realm="mcp", resource_metadata="`+up.URL+`/.well-known/oauth-protected-resource/mcp", scope="user"`)
 				status := http.StatusUnauthorized
@@ -197,6 +203,12 @@ func mockUpstream(t *testing.T) *upstream {
 			}
 			if r.Header.Get("Mcp-Session-Id") != "" {
 				assert.Equal(t, "upstream-session", r.Header.Get("Mcp-Session-Id"))
+			}
+			if up.AnonymousHandshake && r.Header.Get("Mcp-Method") == "tools/list" {
+				var request struct{ ID common.RawMessage }
+				require.NoError(t, common.DecodeJson(r.Body, &request))
+				writeJSON(t, w, map[string]any{"jsonrpc": "2.0", "id": request.ID, "result": map[string]any{"tools": []any{}}})
+				return
 			}
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.Header().Set("Set-Cookie", "upstream-secret=never-forward")
@@ -265,6 +277,7 @@ func mockUpstream(t *testing.T) *upstream {
 				assert.Equal(t, callback, r.Form.Get("redirect_uri"))
 			} else {
 				refreshCount := up.Refreshes.Add(1)
+				assert.False(t, r.Form.Has("scope"))
 				if status := up.TokenFailure.Load(); status != 0 {
 					if status == 429 {
 						w.Header().Set("Retry-After", "23")
@@ -2630,16 +2643,107 @@ func dashboardCheckRequest(t *testing.T, identity model.AuthSessionIdentity, ser
 	return request
 }
 
-func TestMCPCheckClearsRejectedGrantAndRequiresAuthorization(t *testing.T) {
+func TestMCPInvalidTokenRefreshDoesNotReplayTool(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		tokenStatus int32
+		wantStatus  int
+		wantCode    string
+	}{
+		{"rotated", 0, 409, "MCP_TOKEN_REFRESHED"},
+		{"temporarily unavailable", 503, 503, "MCP_REQUEST_FAILED"},
+		{"revoked", 400, 403, "MCP_AUTHORIZATION_REQUIRED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			user, proof := fixture(t)
+			up := mockUpstream(t)
+			up.RotateRefresh = true
+			server := addServer(t, up.Resource, "auto")
+			complete(t, server, start(t, server, proof, up), up)
+			engine, key := gateway(t, user.Id)
+			session := invoke(engine, server.ID, key, "initialize", "").Header().Get("Mcp-Session-Id")
+			require.NotEmpty(t, session)
+			up.AnonymousHandshake, up.RejectInitialAccess = true, true
+			up.TokenFailure.Store(tc.tokenStatus)
+			up.TokenError = "invalid_grant"
+			res := invoke(engine, server.ID, key, "tools/call", session)
+			require.Equal(t, tc.wantStatus, res.Code, res.Body.String())
+			assert.Contains(t, res.Body.String(), tc.wantCode)
+			assert.NotContains(t, res.Body.String(), "upstream-")
+			assert.Empty(t, res.Header().Get("WWW-Authenticate"))
+			assert.EqualValues(t, 1, up.ToolRequests.Load())
+			assert.EqualValues(t, 1, up.Refreshes.Load())
+			view, err := mcp.ConnectionStatus(user.Id, server)
+			require.NoError(t, err)
+			if tc.tokenStatus == 400 {
+				assert.Equal(t, "reauthorize", view.AuthorizationStatus)
+				assert.Equal(t, http.StatusForbidden, invoke(engine, server.ID, key, "tools/list", session).Code)
+				assert.EqualValues(t, 1, up.Refreshes.Load())
+				return
+			}
+			assert.Equal(t, "authorized", view.AuthorizationStatus)
+			assert.Equal(t, "connected", view.Status)
+			up.TokenFailure.Store(0)
+			next := invoke(engine, server.ID, key, "tools/list", session)
+			require.Equal(t, http.StatusOK, next.Code, next.Body.String())
+			assert.EqualValues(t, 2, up.ToolRequests.Load())
+			assert.EqualValues(t, 1, up.Exchanges.Load())
+			if tc.tokenStatus == 503 {
+				assert.EqualValues(t, 2, up.Refreshes.Load())
+				return
+			}
+			assert.EqualValues(t, 1, up.Refreshes.Load())
+			// The issuer accepts only the latest rotating refresh token.
+			up.RejectAccess.Store(true)
+			up.ToolAuthStatus, up.ToolChallenge = 401, `Bearer error="invalid_token"`
+			assert.Contains(t, invoke(engine, server.ID, key, "tools/call", session).Body.String(), "MCP_TOKEN_REFRESHED")
+			assert.EqualValues(t, 2, up.Refreshes.Load())
+		})
+	}
+}
+
+func TestMCPCheckRetriesInvalidTokenOnce(t *testing.T) {
+	for _, rejectFresh := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reject_fresh=%t", rejectFresh), func(t *testing.T) {
+			user, proof := fixture(t)
+			up := mockUpstream(t)
+			server := addServer(t, up.Resource, "oauth")
+			complete(t, server, start(t, server, proof, up), up)
+			up.AnonymousHandshake, up.RejectInitialAccess = true, true
+			up.RejectAccess.Store(rejectFresh)
+			up.ToolAuthStatus, up.ToolChallenge = 401, `Bearer error="invalid_token"`
+			engine := gin.New()
+			router.SetMCPRouter(engine)
+			response := httptest.NewRecorder()
+			engine.ServeHTTP(response, dashboardCheckRequest(t, proof.AuthSessionIdentity, server.ID))
+			view, err := mcp.ConnectionStatus(user.Id, server)
+			require.NoError(t, err)
+			assert.Equal(t, "authorized", view.AuthorizationStatus)
+			assert.Equal(t, "connected", view.Status)
+			assert.EqualValues(t, 1, up.Refreshes.Load())
+			assert.EqualValues(t, 2, up.ToolRequests.Load())
+			assert.EqualValues(t, 1, up.Exchanges.Load())
+			if rejectFresh {
+				assert.Equal(t, http.StatusForbidden, response.Code)
+				assert.Contains(t, response.Body.String(), "MCP_UPSTREAM_FORBIDDEN")
+				assert.Equal(t, "access_denied", view.CheckError)
+				return
+			}
+			assert.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			assert.Equal(t, "ok", view.CheckStatus)
+		})
+	}
+}
+
+func TestMCPCheckRejectedTokenWithoutRefreshRequiresAuthorization(t *testing.T) {
 	user, proof := fixture(t)
 	up := mockUpstream(t)
-	up.Expires.Store(1)
+	up.OmitRefreshToken = true
 	server := addServer(t, up.Resource, "oauth")
 	flow := start(t, server, proof, up)
 	complete(t, server, flow, up)
 	previous, err := model.GetMCPConnection(user.Id, server.ID)
 	require.NoError(t, err)
-	up.Expires.Store(3600)
 	up.RejectAccess.Store(true)
 	engine := gin.New()
 	router.SetMCPRouter(engine)
@@ -2648,7 +2752,7 @@ func TestMCPCheckClearsRejectedGrantAndRequiresAuthorization(t *testing.T) {
 	engine.ServeHTTP(response, request)
 	assert.Equal(t, http.StatusForbidden, response.Code)
 	assert.Contains(t, response.Body.String(), `"code":"MCP_AUTHORIZATION_REQUIRED"`)
-	assert.EqualValues(t, 1, up.Refreshes.Load())
+	assert.Zero(t, up.Refreshes.Load())
 	anonymous := httptest.NewRecorder()
 	engine.ServeHTTP(anonymous, httptest.NewRequest(http.MethodPost, request.URL.Path, nil))
 	assert.Equal(t, http.StatusUnauthorized, anonymous.Code)

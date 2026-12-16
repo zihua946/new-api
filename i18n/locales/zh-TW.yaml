@@ -101,6 +101,7 @@ channel.notify_scheduled_subject: "渠道「{{.Name}}」(#{{.Id}}) 外掛通知"
 
 # MCP gateway
 mcp.rate_limited: "請求過於頻繁"
+mcp.token_refreshed: "上游拒絕了本次請求。閘道已更新權杖，未重複傳送請求。"
 "A valid API key is required.": "需要有效的 API 金鑰。"
 "API key access is denied.": "此 API 金鑰無權存取。"
 "An MCP session is required to resume this stream.": "恢復此串流需要 MCP 工作階段。"

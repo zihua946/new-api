@@ -101,6 +101,7 @@ channel.notify_scheduled_subject: "渠道“{{.Name}}” (#{{.Id}}) 插件通知
 
 # MCP gateway
 mcp.rate_limited: "请求过于频繁"
+mcp.token_refreshed: "上游拒绝了本次请求。网关已刷新令牌，未重复发送请求。"
 "A valid API key is required.": "需要有效的 API 密钥。"
 "API key access is denied.": "此 API 密钥无权访问。"
 "An MCP session is required to resume this stream.": "恢复此流需要 MCP 会话。"

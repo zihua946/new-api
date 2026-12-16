@@ -292,7 +292,7 @@ func startConnection(ctx context.Context, serverID string, identity model.AuthSe
 	row.Revision, row.GrantCipher, row.RefreshClaim = revision, "", ""
 	if !oauthRequired {
 		if integration == nil && server.AuthMode == "auto" {
-			err = recordCheck(ctx, identity, server, row, start, probe.check(probeCtx))
+			_, err = recordCheck(ctx, identity, server, row, start, probe.check(probeCtx), false)
 			return &ConnectResult{Checked: true}, err
 		}
 		return &ConnectResult{}, nil
@@ -470,27 +470,38 @@ func connectionToken(ctx context.Context, row *model.MCPUserConnection) (string,
 	case grantReauthorizationRequired:
 		return "", false, fail(403, "Authorize this MCP server again.")
 	case grantValid:
-		return grant.AccessToken, false, nil
+		if row.RefreshClaim == "" || grant.RefreshToken == "" {
+			return grant.AccessToken, false, nil
+		}
 	}
-	if err := ctx.Err(); err != nil {
+	refreshed, err := refreshConnectionToken(ctx, *row, false)
+	if err != nil {
 		return "", true, err
+	}
+	row.GrantCipher, row.RefreshClaim = refreshed.grantCipher, ""
+	return refreshed.accessToken, true, nil
+}
+
+// Share an exchange only among callers that observed the same credentials.
+// A delayed invalid_token response must never force a newer grant to rotate.
+func refreshConnectionToken(ctx context.Context, row model.MCPUserConnection, force bool) (refreshedToken, error) {
+	if err := ctx.Err(); err != nil {
+		return refreshedToken{}, err
 	}
 	// The issuer can consume a rotating token before the first caller leaves.
 	// A caller owns only its wait, never the shared exchange or its commit.
-	snapshot := *row
-	done := refreshes.DoChan(row.ID+":"+row.Revision, func() (any, error) {
-		return refreshGrant(snapshot)
+	key := row.ID + ":" + row.Revision + ":" + model.AccessTokenFingerprint(row.GrantCipher)
+	done := refreshes.DoChan(key, func() (any, error) {
+		return refreshGrant(row, force)
 	})
 	select {
 	case <-ctx.Done():
-		return "", true, ctx.Err()
+		return refreshedToken{}, ctx.Err()
 	case result := <-done:
 		if result.Err != nil {
-			return "", true, result.Err
+			return refreshedToken{}, result.Err
 		}
-		refreshed := result.Val.(refreshedToken)
-		row.GrantCipher, row.RefreshClaim = refreshed.grantCipher, ""
-		return refreshed.accessToken, true, nil
+		return result.Val.(refreshedToken), nil
 	}
 }
 
@@ -531,12 +542,12 @@ func waitForRefresh(ctx context.Context, row *model.MCPUserConnection) (refreshe
 	}
 }
 
-func refreshGrant(row model.MCPUserConnection) (any, error) {
+func refreshGrant(row model.MCPUserConnection, force bool) (any, error) {
 	// Leave time for persistence after the token endpoint's 20s deadline and
 	// finish before the 45s cross-instance claim expires.
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
-	_, current, err := revalidateConnection(ctx, &row, false)
+	_, current, err := revalidateConnection(ctx, &row, force)
 	if err != nil {
 		return nil, err
 	}
@@ -548,7 +559,9 @@ func refreshGrant(row model.MCPUserConnection) (any, error) {
 	case grantReauthorizationRequired:
 		return nil, fail(403, "Authorize this MCP server again.")
 	case grantValid:
-		return refreshedToken{grant.AccessToken, current.GrantCipher}, nil
+		if !force && current.RefreshClaim == "" {
+			return refreshedToken{grant.AccessToken, current.GrantCipher}, nil
+		}
 	}
 	claim := uuid.NewString()
 	write := model.DB.WithContext(ctx).Model(&model.MCPUserConnection{}).Where("id = ? AND revision = ? AND grant_cipher = ? AND enabled = ?", current.ID, current.Revision, current.GrantCipher, true).
@@ -571,7 +584,17 @@ func refreshGrant(row model.MCPUserConnection) (any, error) {
 		}
 		var failure *Failure
 		rejected := errors.As(err, &failure) && failure.oauthError == "invalid_grant"
-		if saveErr := model.FinishMCPRefresh(ctx, current, current.GrantCipher, rejected); saveErr != nil {
+		saved := current.GrantCipher
+		if !rejected && grant.state(time.Now()) == grantValid {
+			// Do not send a known-invalid token on the next request, even if
+			// the issuer omitted expires_in. Keep its refresh token for retry.
+			grant.ExpiresAt, grant.RefreshAt = time.Now().Unix(), 0
+			saved, err = seal(grant, "grant:"+current.ID)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if saveErr := model.FinishMCPRefresh(ctx, current, saved, rejected); saveErr != nil {
 			return nil, saveErr
 		}
 		if rejected {

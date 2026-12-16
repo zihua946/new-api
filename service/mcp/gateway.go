@@ -229,8 +229,17 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc, streams *s
 				response.Body.Close()
 				challenge := authorizationChallenge(response.StatusCode, response.Header)
 				if challenge != nil && (server.AuthMode == "auto" || server.AuthMode == "oauth") {
-					if err := recordAuthorizationChallenge(row, challenge, nil); err != nil {
+					renewed, err := handleAuthorizationChallenge(ctx, row, challenge, refresh, nil)
+					if err != nil {
 						return err
+					}
+					if renewed.accessToken != "" {
+						// A proxied request may have side effects. Report recovery
+						// without resending it or exposing the new credentials.
+						if _, err = access.revalidate(ctx, false); err != nil {
+							return err
+						}
+						return fail(http.StatusConflict, i18n.MsgMCPTokenRefreshed)
 					}
 				}
 				return fail(403, "MCP upstream access denied.")

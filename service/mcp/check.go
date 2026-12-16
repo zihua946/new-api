@@ -60,25 +60,38 @@ func CheckConnection(ctx context.Context, serverID string, identity model.AuthSe
 	if err != nil {
 		return err
 	}
-	// Only a refresh can block on the issuer or another replica before probing.
-	if refreshed {
-		if err = service.ValidateStepUpIdentity(identity); err != nil {
-			return err
-		}
-		server, _, err = revalidateConnection(ctx, row, true)
-		if err != nil {
-			return err
-		}
-	}
 	start := time.Now()
+	for {
+		if refreshed {
+			if err = service.ValidateStepUpIdentity(identity); err != nil {
+				return err
+			}
+			server, _, err = revalidateConnection(ctx, row, true)
+			if err != nil {
+				return err
+			}
+		}
+		probeErr := probeConnection(ctx, server, accessToken)
+		renewed, err := recordCheck(ctx, identity, server, row, start, probeErr, refreshed)
+		if err != nil || renewed.accessToken == "" {
+			return err
+		}
+		// Only our own read-only probe can be repeated. Start a new
+		// negotiation so a session opened with the old token is never reused.
+		row.GrantCipher, row.RefreshClaim = renewed.grantCipher, ""
+		accessToken, refreshed = renewed.accessToken, true
+	}
+}
+
+func probeConnection(ctx context.Context, server *model.MCPServer, accessToken string) error {
 	probeCtx, cancel := context.WithTimeout(ctx, time.Duration(server.Timeout)*time.Second)
 	defer cancel()
 	var probe protocolProbe
 	defer probe.close(ctx)
-	if _, err = probe.negotiate(probeCtx, server, accessToken); err == nil {
-		err = probe.check(probeCtx)
+	if _, err := probe.negotiate(probeCtx, server, accessToken); err != nil {
+		return err
 	}
-	return recordCheck(ctx, identity, server, row, start, err)
+	return probe.check(probeCtx)
 }
 
 // A probe owns a single negotiation. Only legacy servers allocate a session.
@@ -216,25 +229,26 @@ func checkUpdates(start time.Time, err error) map[string]any {
 	return map[string]any{"checked_at": time.Now().Unix(), "check_duration_ms": time.Since(start).Milliseconds(), "check_error": reason}
 }
 
-func recordCheck(ctx context.Context, identity model.AuthSessionIdentity, server *model.MCPServer, row *model.MCPUserConnection, start time.Time, err error) error {
+func recordCheck(ctx context.Context, identity model.AuthSessionIdentity, server *model.MCPServer, row *model.MCPUserConnection, start time.Time, err error, refreshed bool) (refreshedToken, error) {
 	// A canceled browser request says nothing about upstream health.
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return refreshedToken{}, ctx.Err()
 	}
 	if identityErr := service.ValidateStepUpIdentity(identity); identityErr != nil {
-		return identityErr
+		return refreshedToken{}, identityErr
 	}
 	var failure *Failure
 	if errors.As(err, &failure) && failure.challenge != nil && (server.AuthMode == "auto" || server.AuthMode == "oauth") {
 		durationMS := time.Since(start).Milliseconds()
-		if challengeErr := recordAuthorizationChallenge(row, failure.challenge, &durationMS); challengeErr != nil {
-			return challengeErr
+		renewed, challengeErr := handleAuthorizationChallenge(ctx, row, failure.challenge, refreshed, &durationMS)
+		if challengeErr != nil || renewed.accessToken != "" {
+			return renewed, challengeErr
 		}
 	}
 	if saveErr := model.UpdateMCPConnection(row, checkUpdates(start, err)); saveErr != nil {
-		return saveErr
+		return refreshedToken{}, saveErr
 	}
-	return err
+	return refreshedToken{}, err
 }
 
 // MCP replies may be JSON or an SSE stream containing notifications before the reply.

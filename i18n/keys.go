@@ -20,6 +20,7 @@ const (
 	MsgAuthChannelSelectForbidden = "auth.channel_select_forbidden"
 
 	MsgMCPRateLimited        = "mcp.rate_limited"
+	MsgMCPTokenRefreshed     = "mcp.token_refreshed"
 	MsgRateLimitReached      = "rate_limit.reached"
 	MsgRateLimitTotalReached = "rate_limit.total_reached"
 

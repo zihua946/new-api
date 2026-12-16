@@ -136,20 +136,36 @@ func authorizationChallenge(status int, headers http.Header) *oauthChallenge {
 	return &oauthChallenge{Metadata: params["resource_metadata"], Scope: params["scope"], invalidToken: invalidToken}
 }
 
-// An anonymous handshake can succeed before the first protected tool asks
-// for OAuth. Once authorized, only an explicit invalid_token revokes access.
-func recordAuthorizationChallenge(row *model.MCPUserConnection, challenge *oauthChallenge, checkDurationMS *int64) error {
-	if row.GrantCipher != "" && !challenge.invalidToken {
-		return nil
+// Only a Bearer invalid_token challenge can trigger renewal of a saved grant.
+// Neither the challenge's scope nor its metadata can redirect a refresh.
+func handleAuthorizationChallenge(ctx context.Context, row *model.MCPUserConnection, challenge *oauthChallenge, refreshed bool, checkDurationMS *int64) (refreshedToken, error) {
+	if row.GrantCipher != "" {
+		if !challenge.invalidToken {
+			return refreshedToken{}, nil
+		}
+		var grant OAuthGrant
+		if err := open(row.GrantCipher, "grant:"+row.ID, &grant); err != nil {
+			return refreshedToken{}, err
+		}
+		if grant.RefreshToken != "" {
+			if refreshed {
+				// The resource rejected a fresh token. Bound the exchange to
+				// one per request and leave the rotating grant intact.
+				_, _, err := revalidateConnection(ctx, row, true)
+				return refreshedToken{}, err
+			}
+			return refreshConnectionToken(ctx, *row, true)
+		}
 	}
+	// Anonymous handshakes and rejected non-refreshable grants need OAuth.
 	encrypted, err := seal(challenge, "challenge:"+row.ID)
 	if err != nil {
-		return err
+		return refreshedToken{}, err
 	}
 	if err = model.RecordMCPAuthorizationChallenge(row, encrypted, checkDurationMS); err != nil {
-		return err
+		return refreshedToken{}, err
 	}
-	return fail(http.StatusForbidden, "Authorize this MCP server again.")
+	return refreshedToken{}, fail(http.StatusForbidden, "Authorize this MCP server again.")
 }
 
 func discoveryUnavailable(err error) bool {

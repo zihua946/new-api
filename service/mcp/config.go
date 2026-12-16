@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 )
 
@@ -148,6 +149,8 @@ func ErrorCode(status int, message string) string {
 		return "MCP_UPSTREAM_FORBIDDEN"
 	case "MCP authorization is refreshing. Retry shortly.":
 		return "MCP_REFRESH_PENDING"
+	case i18n.MsgMCPTokenRefreshed:
+		return "MCP_TOKEN_REFRESHED"
 	case "MCP session expired. Initialize a new session.":
 		return "MCP_SESSION_EXPIRED"
 	case "MCP authorization expired or could not be verified.":
