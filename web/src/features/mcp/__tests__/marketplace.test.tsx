@@ -236,10 +236,14 @@ test('the market connection dot follows the switch even when a paused grant and 
     'bg-muted-foreground'
   )
   expect(row).not.toHaveTextContent(/Authorized|Not connected/)
-  await waitFor(() => expect(toggle).toBeEnabled())
+  await waitFor(() =>
+    expect(toggle).not.toHaveAttribute('aria-disabled', 'true')
+  )
   await user.click(toggle)
   await waitFor(() => expect(toggle).toBeChecked())
-  await waitFor(() => expect(toggle).toBeEnabled())
+  await waitFor(() =>
+    expect(toggle).not.toHaveAttribute('aria-disabled', 'true')
+  )
   expect(request).toHaveBeenCalledTimes(2)
   for (const [index, enabled] of [false, true].entries()) {
     expect(request).toHaveBeenNthCalledWith(
@@ -699,7 +703,9 @@ test('canceling verification preserves edits and a verified rename leaves a paus
     ).not.toBeInTheDocument()
   )
   const toggle = await screen.findByRole('switch')
-  await waitFor(() => expect(toggle).toBeEnabled())
+  await waitFor(() =>
+    expect(toggle).not.toHaveAttribute('aria-disabled', 'true')
+  )
   expect(toggle).not.toBeChecked()
   expect(request.mock.calls.map(([config]) => config.url)).toEqual([
     '/api/mcp/personal/private',
@@ -876,9 +882,11 @@ test('a manual check displays its result without storing a second connection sta
   await waitFor(() =>
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   )
-  expect(row.getByRole('switch')).toBeDisabled()
+  expect(row.getByRole('switch')).toHaveAttribute('aria-disabled', 'true')
   finish()
-  await waitFor(() => expect(row.getByRole('switch')).toBeEnabled())
+  await waitFor(() =>
+    expect(row.getByRole('switch')).not.toHaveAttribute('aria-disabled', 'true')
+  )
   await user.click(row.getByRole('button', { name: market.name }))
   const latest = within(await screen.findByRole('dialog'))
   expect(latest.queryByText('Connection successful')).not.toBeInTheDocument()
