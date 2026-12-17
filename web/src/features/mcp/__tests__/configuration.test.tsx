@@ -282,36 +282,18 @@ test('header paste accepts JSON and line pairs while rejecting duplicate names a
   }
 })
 
-test('personal cards expose edit and removal while market cards offer membership actions without editing', async () => {
+test('the personal switch accepts keyboard input only when idle', async () => {
   const user = userEvent.setup()
-  const onEdit = vi.fn()
-  const onRemove = vi.fn()
   const props = {
-    server: {
-      id: 'personal',
-      name: 'Tools',
-      source: 'personal' as const,
-      type: 'streamable-http',
-      timeout: 60,
-      enabled: true,
-      status: 'disconnected' as const,
-      authorization_status: 'unauthorized' as const,
-      gateway_url: '/mcp/personal',
-      has_connection: true,
-    },
+    server: { ...savedServer, status: 'disconnected' as const },
     market: false,
-    pending: false,
     onAdd: vi.fn(),
     onToggle: vi.fn(),
     onDetails: vi.fn(),
-    onEdit,
-    onRemove,
+    onEdit: vi.fn(),
+    onRemove: vi.fn(),
   }
-  const { rerender } = render(<ServerCard {...props} />)
-  expect(screen.getByRole('img', { name: 'Not connected' })).toHaveClass(
-    'bg-muted-foreground'
-  )
-  expect(screen.queryByText('Not authorized')).not.toBeInTheDocument()
+  const { rerender } = render(<ServerCard {...props} pending={false} />)
   const toggle = screen.getByRole('switch', { name: 'Connect: Tools' })
   expect(toggle).not.toBeChecked()
   toggle.focus()
@@ -319,93 +301,7 @@ test('personal cards expose edit and removal while market cards offer membership
   expect(props.onToggle).toHaveBeenCalledWith(true)
   rerender(<ServerCard {...props} pending />)
   await user.click(toggle)
-  expect(props.onToggle).toHaveBeenCalledTimes(1)
-  rerender(<ServerCard {...props} />)
-  const edit = screen.getByRole('button', { name: 'Edit Tools' })
-  edit.focus()
-  await user.keyboard('{Enter}')
-  expect(onEdit).toHaveBeenCalledOnce()
-  expect(
-    screen.queryByRole('button', { name: 'Delete authorization' })
-  ).not.toBeInTheDocument()
-  await user.click(screen.getByRole('button', { name: 'Remove Tools' }))
-  expect(onRemove).toHaveBeenCalledOnce()
-  rerender(
-    <ServerCard
-      {...props}
-      server={{ ...props.server, source: 'marketplace' }}
-    />
-  )
-  expect(
-    screen.queryByRole('button', { name: 'Edit Tools' })
-  ).not.toBeInTheDocument()
-  expect(
-    screen.queryByRole('button', { name: 'Delete authorization' })
-  ).not.toBeInTheDocument()
-  rerender(<ServerCard {...props} market />)
-  expect(screen.queryByRole('img')).not.toBeInTheDocument()
-  expect(
-    screen.getByRole('button', { name: 'Added to My MCP servers' })
-  ).toBeDisabled()
-})
-
-test('editing waits for fresh backend configuration before showing a cached server form', async () => {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  })
-  const previous = {
-    ...savedServer,
-    name: 'Cached',
-    revision: 'old',
-    url: 'https://example.com/old',
-  }
-  client.setQueryData(
-    ['mcp', 'details', undefined, undefined, 'personal'],
-    previous
-  )
-  let resolve: (value: unknown) => void = () => {}
-  const response = new Promise((done) => {
-    resolve = done
-  })
-  vi.spyOn(api, 'get').mockImplementation(
-    () => response as ReturnType<typeof api.get>
-  )
-  const view = render(
-    <QueryClientProvider client={client}>
-      <EditServerDialog
-        id='personal'
-        hidden={false}
-        pending={false}
-        onClose={vi.fn()}
-        onSave={vi.fn()}
-      />
-    </QueryClientProvider>
-  )
-  expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument()
-  resolve({
-    data: {
-      success: true,
-      data: {
-        ...previous,
-        name: 'Latest',
-        revision: 'new',
-        url: 'https://example.com/latest',
-      },
-    },
-  })
-  expect(
-    await screen.findByRole('textbox', { name: 'Server name' })
-  ).toHaveValue('Latest')
-  expect(screen.getByRole('textbox', { name: 'Server URL' })).toHaveValue(
-    'https://example.com/latest'
-  )
-  view.unmount()
-  await waitFor(() =>
-    expect(
-      client.getQueryData(['mcp', 'details', undefined, undefined, 'personal'])
-    ).toBeUndefined()
-  )
-  client.clear()
+  expect(props.onToggle).toHaveBeenCalledOnce()
 })
 
 test('read-only details allow copying the gateway URL and omit connection actions', async () => {
@@ -449,16 +345,27 @@ test.each([
 })
 
 test.each(['success', 'failure'] as const)(
-  'a background details refresh ending in %s preserves the draft and original revision',
+  'editing starts with fresh details and preserves the draft after a refresh (%s)',
   async (outcome) => {
     const user = userEvent.setup()
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     })
+    const key = ['mcp', 'details', undefined, undefined, 'personal']
+    client.setQueryData(key, {
+      ...savedServer,
+      name: 'Cached',
+      revision: 'old',
+    })
     const server = { ...savedServer, name: 'Original', revision: 'original' }
-    const get = vi
-      .spyOn(api, 'get')
-      .mockResolvedValue({ data: { success: true, data: server } })
+    let load!: () => void
+    const initial = new Promise<void>((resolve) => {
+      load = resolve
+    })
+    const get = vi.spyOn(api, 'get').mockImplementationOnce(async () => {
+      await initial
+      return { data: { success: true, data: server } }
+    })
     const onSave = vi.fn().mockResolvedValue(undefined)
     const view = render(
       <QueryClientProvider client={client}>
@@ -471,39 +378,26 @@ test.each(['success', 'failure'] as const)(
         />
       </QueryClientProvider>
     )
+    expect(
+      screen.queryByRole('button', { name: 'Save' })
+    ).not.toBeInTheDocument()
+    load()
     const name = await screen.findByRole('textbox', { name: 'Server name' })
+    expect(name).toHaveValue('Original')
     await user.clear(name)
     await user.type(name, 'My draft')
-    let resolve!: (value: Awaited<ReturnType<typeof api.get>>) => void
-    let reject!: (reason: Error) => void
-    const response = new Promise<Awaited<ReturnType<typeof api.get>>>(
-      (done, fail) => {
-        resolve = done
-        reject = fail
-      }
-    )
-    get.mockReturnValueOnce(response)
-    let refresh = Promise.resolve()
-    act(() => {
-      refresh = client.invalidateQueries({ queryKey: ['mcp', 'details'] })
-    })
-    await waitFor(() => expect(get).toHaveBeenCalledTimes(2))
-    expect(screen.getByRole('textbox', { name: 'Server name' })).toHaveValue(
-      'My draft'
-    )
-    await act(async () => {
-      if (outcome === 'success') {
-        resolve({
-          data: {
-            success: true,
-            data: { ...server, name: 'Concurrent edit', revision: 'newer' },
-          },
-        } as Awaited<ReturnType<typeof api.get>>)
-      } else {
-        reject(new Error('Temporary network failure'))
-      }
-      await refresh
-    })
+    if (outcome === 'success') {
+      get.mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: { ...server, name: 'Concurrent edit', revision: 'newer' },
+        },
+      })
+    } else {
+      get.mockRejectedValueOnce(new Error('Temporary network failure'))
+    }
+    await act(async () => client.invalidateQueries({ queryKey: key }))
+    expect(get).toHaveBeenCalledTimes(2)
     expect(screen.getByRole('textbox', { name: 'Server name' })).toHaveValue(
       'My draft'
     )
@@ -514,6 +408,7 @@ test.each(['success', 'failure'] as const)(
       )
     )
     view.unmount()
+    await waitFor(() => expect(client.getQueryData(key)).toBeUndefined())
     client.clear()
   }
 )
