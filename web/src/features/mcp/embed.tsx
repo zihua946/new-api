@@ -78,8 +78,9 @@ async function silentLogin(
       if (
         callback.origin !== window.location.origin ||
         callback.pathname !== '/oauth/casdoor'
-      )
+      ) {
         return
+      }
       const params = callback.searchParams
       const code = params.get('code')
       if (

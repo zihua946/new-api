@@ -132,9 +132,10 @@ test.each(['admin', 'marketplace', 'personal'] as const)(
     const get = vi
       .spyOn(api, 'get')
       .mockImplementation(async (_url, config) => {
-        const { page } = config?.params ?? {}
+        const params = config?.params as { page?: number } | undefined
+        const lastPage = removed ? [] : [last]
         return catalog(
-          page === 2 ? (removed ? [] : [last]) : [first],
+          params?.page === 2 ? lastPage : [first],
           removed ? 50 : 51
         )
       })
@@ -161,11 +162,11 @@ test.each(['admin', 'marketplace', 'personal'] as const)(
     await screen.findByText(
       admin ? 'No MCP servers found' : 'No MCP servers added yet'
     )
-    const resource = admin
-      ? 'servers'
-      : scope === 'personal'
-        ? 'personal'
-        : 'subscriptions'
+    const resource = {
+      admin: 'servers',
+      personal: 'personal',
+      marketplace: 'subscriptions',
+    }[scope]
     expect(request).toHaveBeenCalledOnce()
     expect(request.mock.calls[0][0]).toMatchObject({
       method: 'DELETE',
@@ -250,10 +251,9 @@ test.each(['admin', 'mine', 'marketplace'] as const)(
           await user.click(dialog.getByRole('textbox', { name: 'Server URL' }))
           await user.paste('https://example.com/mcp')
         }
+        const save = admin ? 'Save' : 'Add'
         await user.click(
-          dialog.getByRole('button', {
-            name: json ? 'Import' : admin ? 'Save' : 'Add',
-          })
+          dialog.getByRole('button', { name: json ? 'Import' : save })
         )
         await waitFor(() =>
           expect(request).toHaveBeenCalledTimes(admin ? 1 : 2)
@@ -261,7 +261,7 @@ test.each(['admin', 'mine', 'marketplace'] as const)(
         const [create, connect] = request.mock.calls
         expect(create[0]).toMatchObject({
           method: 'POST',
-          url: json ? base + '/import' : base,
+          url: json ? `${base}/import` : base,
           headers: { 'X-MCP-Request': '1' },
         })
         if (json) expect(create[0].data).toBe(config)
