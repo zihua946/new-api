@@ -44,6 +44,10 @@ import { subscribeAuthSessionEvents } from '@/lib/auth-session-sync'
 import { resolveLegacyRoute } from '@/lib/legacy-route'
 import { useAuthStore } from '@/stores/auth-store'
 
+const embeddedMarket =
+  window.top !== window.self &&
+  window.location.pathname.replace(/\/$/, '') === '/mcp-marketplace'
+
 function RootComponent() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -86,7 +90,7 @@ function RootComponent() {
 
         if (currentSID && event.sid === currentSID) {
           clearAuthenticatedClientState(queryClient, false)
-          void navigate({ to: '/sign-in', replace: true })
+          if (!embeddedMarket) void navigate({ to: '/sign-in', replace: true })
         }
       }),
     [navigate, queryClient]
@@ -115,6 +119,17 @@ export const Route = createRootRouteWithContext<{
 }>()({
   // 应用初始化与路由解析前统一校验会话
   beforeLoad: async ({ location }) => {
+    // An in-app navigation must not turn the framed market into a console.
+    if (
+      embeddedMarket &&
+      location.pathname.replace(/\/$/, '') !== '/mcp-marketplace'
+    ) {
+      throw redirect({
+        to: '/mcp-marketplace',
+        search: { embed: true },
+        replace: true,
+      })
+    }
     const legacyTarget = resolveLegacyRoute(location.href)
     if (legacyTarget) {
       throw redirect({ href: legacyTarget, replace: true })

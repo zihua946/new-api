@@ -49,7 +49,7 @@ import {
   type MCPServer,
 } from './api'
 import { ConnectionDetails } from './connection-details'
-import { IntegrationConsent } from './integration-consent'
+import { EmbeddedMarket, PopupResult, useAuthorizationWindow } from './embed'
 import { ServerCard } from './server-card'
 
 const ServerDialog = lazy(() =>
@@ -74,12 +74,19 @@ interface MutationInput {
 }
 
 export function MarketplacePage() {
-  const { mcp_request: ticket } = useSearch({ strict: false })
-  if (ticket) return <IntegrationConsent key={ticket} ticket={ticket} />
+  const { embed, popup } = useSearch({ strict: false })
+  if (popup && window.self === window.top)
+    return <PopupResult failed={popup === 'failed'} />
+  if (embed || window.top !== window.self)
+    return (
+      <EmbeddedMarket>
+        <MarketplaceCatalog embedded />
+      </EmbeddedMarket>
+    )
   return <MarketplaceCatalog />
 }
 
-function MarketplaceCatalog() {
+function MarketplaceCatalog({ embedded = false }: { embedded?: boolean }) {
   const { t, i18n } = useTranslation()
   const { status, loading } = useStatus()
   const userID = useAuthStore((state) => state.auth.user?.id)
@@ -108,6 +115,8 @@ function MarketplaceCatalog() {
     queryFn: () => listServers(false, page, filter, tab === 'mine'),
     enabled,
   })
+  const popup = useAuthorizationWindow(userID)
+  const embed = embedded ? true : undefined
   const mutation = useMutation({
     mutationFn: async (input: MutationInput) => {
       const body = input.body ?? '{}'
@@ -123,6 +132,12 @@ function MarketplaceCatalog() {
         if (!verified) return
         proof = verified.proof_token
       }
+      const mayAuthorize =
+        input.connectSaved ||
+        (input.method === 'POST' &&
+          /^\/api\/mcp\/connections\/[^/]+$/.test(input.path))
+      const reserved =
+        embedded && mayAuthorize ? window.open('', '_blank') : null
       let enterMine = input.enterMine
       let redirect: string | undefined
       try {
@@ -144,6 +159,7 @@ function MarketplaceCatalog() {
         }
         redirect = result.authorization_url
       } finally {
+        if (!redirect) reserved?.close()
         // Discovery can fail after saving the membership. Refresh only the
         // destination page, and let the callback load it after an OAuth redirect.
         const changePage = enterMine && (tab !== 'mine' || page !== 1)
@@ -151,14 +167,20 @@ function MarketplaceCatalog() {
           queryKey: ['mcp', 'catalog', userID],
           refetchType: redirect || changePage ? 'none' : 'active',
         })
-        if (changePage && !redirect) {
+        if (changePage && (!redirect || embedded)) {
           setPage(1)
           if (tab !== 'mine') {
-            await navigate({ to: '/mcp-marketplace', search: { tab: 'mine' } })
+            await navigate({
+              to: '/mcp-marketplace',
+              search: { tab: 'mine', embed },
+            })
           }
         }
       }
-      if (redirect) window.location.assign(redirect)
+      if (redirect) {
+        if (embedded) popup.start(redirect, reserved)
+        else window.location.assign(redirect)
+      }
     },
   })
   const perform = async (input: MutationInput) => {
@@ -168,7 +190,7 @@ function MarketplaceCatalog() {
       handleServerError(error)
     }
   }
-  const pending = mutation.isPending
+  const pending = mutation.isPending || popup.pending
   let oauthMessage: string | undefined
   if (params.oauth === 'success') {
     oauthMessage = t('MCP authorization completed.')
@@ -255,6 +277,7 @@ function MarketplaceCatalog() {
             </div>
           )}
         </div>
+        {popup.fallback}
         {loading && <LoadingState />}
         {!loading && !enabled && (
           <EmptyState title={t('MCP gateway is not enabled')} />
@@ -271,7 +294,10 @@ function MarketplaceCatalog() {
                     size='sm'
                     variant='ghost'
                     onClick={() =>
-                      void navigate({ to: '/mcp-marketplace', search: { tab } })
+                      void navigate({
+                        to: '/mcp-marketplace',
+                        search: { tab, embed },
+                      })
                     }
                   >
                     {t('Dismiss')}
@@ -286,7 +312,7 @@ function MarketplaceCatalog() {
                   setPage(1)
                   void navigate({
                     to: '/mcp-marketplace',
-                    search: { tab: value },
+                    search: { tab: value, embed },
                   })
                 }
               }}

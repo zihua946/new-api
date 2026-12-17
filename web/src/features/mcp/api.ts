@@ -19,6 +19,18 @@ For commercial licensing, please contact support@quantumnous.com
 import { api } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
+// Held only in this iframe. A late request must never fall back to dashboard access.
+let embedProof = ''
+export function setEmbedProof(value: string) {
+  embedProof = value
+}
+function embedHeaders() {
+  if (window.top === window.self) return undefined
+  if (!embedProof)
+    throw new Error('MCP authorization expired or could not be verified.')
+  return { 'X-MCP-Embed': embedProof }
+}
+
 export interface MCPServer {
   id: string
   name: string
@@ -62,6 +74,8 @@ export async function listServers(
   if (admin) resource = 'servers'
   const response = await api.get(`/api/mcp/${resource}`, {
     params: { page, search },
+    headers: embedHeaders(),
+    disableDuplicate: window.top !== window.self,
   })
   return requireServerSuccess(response.data).data
 }
@@ -94,6 +108,7 @@ export async function mutateServer(
     headers: {
       'Content-Type': 'application/json',
       'X-MCP-Request': '1',
+      ...embedHeaders(),
       ...(proof ? { 'X-Security-Proof': proof } : {}),
     },
   })
@@ -105,7 +120,8 @@ export async function serverDetails(
   admin: boolean
 ): Promise<MCPServer> {
   const response = await api.get(
-    `/api/mcp/${admin ? 'servers' : 'personal'}/${id}`
+    `/api/mcp/${admin ? 'servers' : 'personal'}/${id}`,
+    { headers: embedHeaders(), disableDuplicate: true }
   )
   return requireServerSuccess(response.data).data
 }

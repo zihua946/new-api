@@ -32,6 +32,12 @@ export const Route = createFileRoute('/_authenticated')({
 
     const { auth } = useAuthStore.getState()
 
+    if (
+      location.pathname.replace(/\/$/, '') === '/mcp-marketplace' &&
+      window.top !== window.self &&
+      new URLSearchParams(location.searchStr).get('embed') === 'true'
+    )
+      return
     if (!auth.user || !auth.accessToken) {
       throw redirect({
         to: '/sign-in',

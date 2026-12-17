@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { Outlet, useRouterState } from '@tanstack/react-router'
+
 import { CommandMenu } from '@/components/command-menu'
 import { AnimatedOutlet } from '@/components/page-transition'
 import { SkipToMain } from '@/components/skip-to-main'
@@ -36,6 +38,17 @@ type AuthenticatedLayoutProps = {
 export function AuthenticatedLayout(props: AuthenticatedLayoutProps) {
   const defaultOpen = getCookie('sidebar_state') !== 'false'
   const signedIn = useAuthStore((s) => !!s.auth.user)
+  const market = useRouterState({
+    select: (s) =>
+      s.location.pathname.replace(/\/$/, '') === '/mcp-marketplace',
+  })
+  if (window.top !== window.self && market) {
+    return (
+      <div className='flex h-svh min-h-0 flex-col'>
+        <Outlet />
+      </div>
+    )
+  }
   // Unmount pages on sign-out, otherwise their queries refetch and toast "Session expired!" / "invalid access token"
   if (!signedIn) return null
 
