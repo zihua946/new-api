@@ -143,6 +143,9 @@ func GenerateOAuthCode(c *gin.Context) {
 		return
 	}
 	expiresAt := time.Now().Add(oauthAuthFlowTTL)
+	if verifier != "" {
+		expiresAt = time.Now().Add(mcpsvc.EmbedTicketLifetime)
+	}
 	state, _, err := model.CreateAuthFlow(model.AuthFlowCreate{
 		Purpose:   model.AuthFlowPurposeOAuth,
 		Provider:  request.Provider,
@@ -159,7 +162,7 @@ func GenerateOAuthCode(c *gin.Context) {
 	bindingStarted = request.Intent == model.AuthFlowIntentBind
 	data := gin.H{"flow_token": state, "expires_at": expiresAt.Unix()}
 	if verifier != "" {
-		http.SetCookie(c.Writer, &http.Cookie{Name: "__Host-mcp-login-" + state, Value: verifier, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, Path: "/", MaxAge: 90})
+		http.SetCookie(c.Writer, &http.Cookie{Name: "__Host-mcp-login-" + state, Value: verifier, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, Path: "/", MaxAge: int(mcpsvc.EmbedTicketLifetime.Seconds())})
 		data["challenge"] = flowPayload.Challenge
 	}
 	if flowPayload.Telegram != nil {
@@ -328,10 +331,19 @@ func HandleOAuth(c *gin.Context) {
 	if expected != nil {
 		custom, ok := provider.(*oauth.GenericOAuthProvider)
 		if !ok || custom.GetProviderId() != expected.ProviderID || expected.SubjectHash != model.AccessTokenFingerprint(oauthUser.ProviderUserID) ||
-			expected.UserID != flow.UserId || expected.Validate() != nil {
+			expected.UserID != flow.UserId {
 			c.AbortWithStatus(403)
 			return
 		}
+		// Silent login is only for an existing binding. Never provision or
+		// auto-link a different account while processing an iframe callback.
+		user, err := expected.ValidatedUser()
+		if err != nil {
+			c.AbortWithStatus(403)
+			return
+		}
+		setupLogin(user, nil, c)
+		return
 	}
 	switch flow.Intent {
 	case model.AuthFlowIntentLogin:

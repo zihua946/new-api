@@ -3073,11 +3073,15 @@ func TestMCPEmbedBindsOneSessionAndRevokesAccess(t *testing.T) {
 	for _, bad := range []string{"external-alice", "https://engine.example", "https://login.example"} {
 		p.request("POST", path, p.key, strings.Replace(embedRequest, bad, bad+"2", 1), 403)
 	}
-	response := p.request("POST", path, p.key, embedRequest, 200)
-	var ticket struct{ Data struct{ Ticket string } }
-	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &ticket))
-	require.Len(t, ticket.Data.Ticket, 43)
-	body := fmt.Sprintf(`{"origin":"https://engine.example","nonce":"abcdefghijklmnopqrstuvwxyz012345","ticket":%q}`, ticket.Data.Ticket)
+	issue := func() string {
+		t.Helper()
+		response := p.request("POST", path, p.key, embedRequest, 200)
+		var ticket struct{ Data struct{ Ticket string } }
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &ticket))
+		require.Len(t, ticket.Data.Ticket, 43)
+		return fmt.Sprintf(`{"origin":"https://engine.example","nonce":"abcdefghijklmnopqrstuvwxyz012345","ticket":%q}`, ticket.Data.Ticket)
+	}
+	body := issue()
 	const verify = "/api/mcp/embed/verify"
 	other, err := service.CreateLoginSession(p.rootID, "password", "127.0.0.1", "test")
 	require.NoError(t, err)
@@ -3090,24 +3094,43 @@ func TestMCPEmbedBindsOneSessionAndRevokesAccess(t *testing.T) {
 	require.NotEmpty(t, match.Data.Proof)
 	same, err := service.CreateLoginSession(p.user.Id, "password", "127.0.0.1", "test")
 	require.NoError(t, err)
-	for _, tc := range []struct {
-		token  string
-		status int
-	}{{p.session, 200}, {same.AccessToken, 403}, {other.AccessToken, 403}} {
-		req := httptest.NewRequest("GET", "/api/mcp/connections", nil)
-		req.Header.Set("Authorization", "Bearer "+tc.token)
+	embedded := func(method, path, bearer string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		req.Header.Set("X-MCP-Request", "1")
+		req.Header.Set("Origin", "https://gateway.example")
 		req.Header.Set("X-MCP-Embed", match.Data.Proof)
 		w := httptest.NewRecorder()
 		p.engine.ServeHTTP(w, req)
-		assert.Equal(t, tc.status, w.Code)
+		require.Equal(t, want, w.Code)
+		return w
 	}
+	const connections = "/api/mcp/connections"
+	embedded("GET", connections, p.session, 200)
+	embedded("GET", connections, same.AccessToken, 403)
+	embedded("GET", connections, other.AccessToken, 403)
+	up := mockUpstream(t)
+	server := addServer(t, up.URL+"/mcp", "auto")
+	started := embedded("POST", connections+"/"+server.ID, p.session, 200)
+	var connect struct{ Data mcp.ConnectResult }
+	require.NoError(t, common.Unmarshal(started.Body.Bytes(), &connect))
+	redirect, err := url.Parse(connect.Data.URL)
+	require.NoError(t, err)
+	require.NotEmpty(t, redirect.Query().Get("state"))
+	require.Len(t, started.Result().Cookies(), 1)
+	embedded("DELETE", "/api/mcp/embed", p.session, 204)
+	embedded("GET", connections, p.session, 403)
+	_, err = mcp.CompleteConnection(t.Context(), server.ID, redirect.Query().Get("state"), started.Result().Cookies()[0].Value, "late-code", up.URL, "")
+	require.Error(t, err)
+	assert.Zero(t, up.Exchanges.Load())
+
+	body = issue()
+	require.NoError(t, model.DB.Model(&model.AuthFlow{}).Where("consumed_at IS NULL").Update("expires_at", time.Now().Add(-time.Minute)).Error)
+	p.request("POST", verify, p.session, body, 403)
+	body = issue()
 	require.NoError(t, model.UpdateUserOAuthBinding(p.user.Id, 1, "another-subject"))
-	req := httptest.NewRequest("GET", "/api/mcp/connections", nil)
-	req.Header.Set("Authorization", "Bearer "+p.session)
-	req.Header.Set("X-MCP-Embed", match.Data.Proof)
-	w := httptest.NewRecorder()
-	p.engine.ServeHTTP(w, req)
-	assert.Equal(t, 403, w.Code)
+	p.request("POST", verify, p.session, body, 403)
 }
 
 func TestMCPManagementSharedUserLimit(t *testing.T) {

@@ -376,9 +376,7 @@ func CompleteConnection(ctx context.Context, serverID, state, cookie, code, issu
 	if err != nil {
 		return result, err
 	}
-	updates := map[string]any{"enabled": true, "revision": uuid.NewString(), "grant_cipher": encrypted, "challenge_cipher": "", "auth_status": "oauth"}
-	err = model.UpdateMCPConnection(current, updates)
-	return result, err
+	return result, model.SaveMCPGrant(current, flow.Authorization, flow.Embed, encrypted)
 }
 
 func exchangeToken(ctx context.Context, grant *OAuthGrant, values url.Values) error {

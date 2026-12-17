@@ -15,6 +15,8 @@ import (
 	"gorm.io/gorm/logger"
 )
 
+const MCPEmbedSession = "mcp_embed_session"
+
 var ErrMCPConflict = errors.New("MCP configuration changed. Reload and try again.")
 
 // MCP secrets are encrypted by the service and never serialized to management APIs.
@@ -272,6 +274,29 @@ func DeleteMCPServer(id, revision string) error {
 
 func UpdateMCPConnection(row *MCPUserConnection, updates map[string]any) error {
 	return updateMCPConnection(DB, row, updates)
+}
+
+// Serialize callback completion with host logout and dashboard revocation.
+// Only the final write is transactional, never the OAuth exchange.
+func SaveMCPGrant(row *MCPUserConnection, session AuthSessionIdentity, proof, ciphertext string) error {
+	return DB.Transaction(func(tx *gorm.DB) error {
+		if proof != "" {
+			match := AuthFlowMatch{Purpose: MCPEmbedSession, UserId: row.UserID, SessionId: session.SessionID}
+			var flow AuthFlow
+			if err := applyAuthFlowMatch(lockForUpdate(tx), proof, match).First(&flow).Error; err != nil {
+				return err
+			}
+			if flow.ConsumedAt != nil || !flow.ExpiresAt.After(time.Now()) {
+				return ErrAuthFlowInvalid
+			}
+		}
+		if err := ValidateAuthSessionWithTx(tx, session); err != nil {
+			return err
+		}
+		return updateMCPConnection(tx, row, map[string]any{
+			"enabled": true, "revision": uuid.NewString(), "grant_cipher": ciphertext, "challenge_cipher": "", "auth_status": "oauth",
+		})
+	})
 }
 
 // A refresh replaces the grant without changing the MCP session revision.
