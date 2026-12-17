@@ -62,7 +62,6 @@ async function silentLogin(
     buildOAuthAuthorizationUrl('casdoor', `mcp.${state}`, status)
   )
   if (url.protocol !== 'https:') throw new Error()
-  url.searchParams.set('silentSignin', '1')
   url.searchParams.set('code_challenge', challenge)
   url.searchParams.set('code_challenge_method', 'S256')
   const frame = document.createElement('iframe')

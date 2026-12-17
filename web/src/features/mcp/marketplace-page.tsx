@@ -184,9 +184,9 @@ function MarketplaceCatalog({ embedded = false }: { embedded?: boolean }) {
   }
   const pending = mutation.isPending || popup.pending
   let oauthMessage: string | undefined
-  if (params.oauth === 'success') {
+  if (!embedded && params.oauth === 'success') {
     oauthMessage = t('MCP authorization completed.')
-  } else if (params.oauth === 'failed') {
+  } else if (!embedded && params.oauth === 'failed') {
     oauthMessage = t('MCP authorization failed or expired. Please reconnect.')
   }
   const servers = query.data?.items ?? []

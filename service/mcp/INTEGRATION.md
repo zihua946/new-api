@@ -34,7 +34,7 @@
 {"origin":"https://engine.example.com","nonce":"<iframe nonce>","provider_id":1,"issuer":"https://sso.example.com","subject":"<verified sub>"}
 ```
 
-3. 宿主将 `{type:"mcp.ticket",nonce,ticket:data.ticket}` 定向发回该 iframe。票据有效 90 秒，只能消费一次。iframe 优先使用 new-api 会话。缺少会话时对 Casdoor 尝试一次 `silentSignin=1`，仍须通过账号和登录安全检查。失败时由用户在独立窗口登录并重新加载。
+3. 宿主将 `{type:"mcp.ticket",nonce,ticket:data.ticket}` 定向发回该 iframe。票据有效 90 秒，只能消费一次。iframe 优先使用 new-api 会话。缺少会话时尝试一次标准授权码登录。自动登录取决于 Casdoor 中该 client_id 的应用配置和 SSO 会话，仍须通过账号和登录安全检查。失败时由用户在独立窗口登录并重新加载。
 4. iframe 用本人会话调用 `POST /api/mcp/embed/verify`。核验通过后才挂载市场，并在请求中带上仅存于内存的 `X-MCP-Embed`。验证结果绑定当前会话，有效期 10 分钟，到期重新握手。重新握手不需要再次授权上游。
 5. 宿主退出、换号或过期时发送 `{type:"mcp.logout",nonce}` 并销毁对应 iframe。iframe 清除缓存并请求撤销验证结果。窗口关闭时的撤销请求可能无法送达。正式接入时须验证换号、待处理回调和宿主会话过期，若要求立即跨系统撤销，还需宿主后端联动。
 
