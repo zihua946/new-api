@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { lazy, Suspense, useState } from 'react'
+import { Suspense, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -39,7 +39,6 @@ import { hasPermission } from '@/lib/admin-permissions'
 import { handleServerError } from '@/lib/handle-server-error'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { AddServerMenu } from './add-server-menu'
 import {
   listServers,
   mutateServer,
@@ -47,18 +46,7 @@ import {
   type MCPServer,
 } from './api'
 import { MarketplacePage } from './marketplace-page'
-
-const ServerDialog = lazy(() =>
-  import('./server-dialog').then((module) => ({ default: module.ServerDialog }))
-)
-const EditServerDialog = lazy(() =>
-  import('./server-dialog').then((module) => ({
-    default: module.EditServerDialog,
-  }))
-)
-const ImportDialog = lazy(() =>
-  import('./server-dialog').then((module) => ({ default: module.ImportDialog }))
-)
+import { AddServerMenu, ServerEditor, ServerPagination } from './server-actions'
 
 interface MutationInput {
   method: 'POST' | 'PUT' | 'DELETE'
@@ -80,8 +68,7 @@ function AdministrationMCPPage() {
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState('')
   const [page, setPage] = useState(1)
-  const [editing, setEditing] = useState<MCPServer | 'new' | null>(null)
-  const [importing, setImporting] = useState(false)
+  const [editing, setEditing] = useState<string | null>(null)
   const [removing, setRemoving] = useState<MCPServer | null>(null)
   const enabled = status?.mcp_enabled === true
   const query = useQuery({
@@ -110,7 +97,6 @@ function AdministrationMCPPage() {
     onSuccess: async (result) => {
       if (result === null) return
       setEditing(null)
-      setImporting(false)
       setRemoving(null)
       await queryClient.invalidateQueries({ queryKey: ['mcp'] })
     },
@@ -133,7 +119,7 @@ function AdministrationMCPPage() {
             <AddServerMenu
               pending={pending}
               onManual={() => setEditing('new')}
-              onImport={() => setImporting(true)}
+              onImport={() => setEditing('import')}
             />
           )}
         </div>
@@ -197,7 +183,7 @@ function AdministrationMCPPage() {
                       <Button
                         variant='outline'
                         disabled={!canManage || pending}
-                        onClick={() => setEditing(server)}
+                        onClick={() => setEditing(server.id)}
                       >
                         {t('Edit')}
                       </Button>
@@ -213,70 +199,23 @@ function AdministrationMCPPage() {
                 </Card>
               ))}
             </div>
-            {query.data && (query.data.total > 50 || page > 1) && (
-              <div className='flex justify-end gap-2'>
-                <Button
-                  variant='outline'
-                  disabled={page <= 1 || query.isFetching}
-                  onClick={() => setPage(page - 1)}
-                >
-                  {t('Previous')}
-                </Button>
-                <Button
-                  variant='outline'
-                  disabled={page * 50 >= query.data.total || query.isFetching}
-                  onClick={() => setPage(page + 1)}
-                >
-                  {t('Next')}
-                </Button>
-              </div>
-            )}
+            <ServerPagination
+              page={page}
+              total={query.data?.total}
+              pending={query.isFetching}
+              onPage={setPage}
+            />
           </>
         )}
         <Suspense fallback={<LoadingState />}>
-          {editing === 'new' && (
-            <ServerDialog
+          {editing && (
+            <ServerEditor
               admin
-              hidden={false}
-              pending={pending}
-              onClose={() => setEditing(null)}
-              onSave={(value) =>
-                perform({
-                  method: 'POST',
-                  path: '/api/mcp/servers',
-                  body: JSON.stringify(value),
-                })
-              }
-            />
-          )}
-          {editing && editing !== 'new' && (
-            <EditServerDialog
-              admin
-              id={editing.id}
+              editing={editing}
               hidden={verification.isActive}
               pending={pending}
               onClose={() => setEditing(null)}
-              onSave={(value) =>
-                perform({
-                  method: 'PUT',
-                  path: `/api/mcp/servers/${editing.id}`,
-                  body: JSON.stringify(value),
-                })
-              }
-            />
-          )}
-          {importing && (
-            <ImportDialog
-              hidden={false}
-              pending={pending}
-              onClose={() => setImporting(false)}
-              onImport={(body) =>
-                perform({
-                  method: 'POST',
-                  path: '/api/mcp/servers/import',
-                  body,
-                })
-              }
+              onSubmit={perform}
             />
           )}
         </Suspense>

@@ -66,6 +66,54 @@ interface ServerDialogProps {
   onSave: (value: object) => Promise<void>
 }
 
+export default function ServerEditor({
+  editing,
+  onSubmit,
+  ...props
+}: Omit<ServerDialogProps, 'onSave' | 'server'> & {
+  editing: string
+  onSubmit: (input: {
+    method: 'POST' | 'PUT'
+    path: string
+    body: string
+  }) => Promise<void>
+}) {
+  const path = props.admin ? '/api/mcp/servers' : '/api/mcp/personal'
+  if (editing === 'import') {
+    return (
+      <ImportDialog
+        {...props}
+        onImport={(body) =>
+          onSubmit({ method: 'POST', path: `${path}/import`, body })
+        }
+      />
+    )
+  }
+  if (editing === 'new') {
+    return (
+      <ServerDialog
+        {...props}
+        onSave={(value) =>
+          onSubmit({ method: 'POST', path, body: JSON.stringify(value) })
+        }
+      />
+    )
+  }
+  return (
+    <EditServerDialog
+      {...props}
+      id={editing}
+      onSave={(value) =>
+        onSubmit({
+          method: 'PUT',
+          path: `${path}/${editing}`,
+          body: JSON.stringify(value),
+        })
+      }
+    />
+  )
+}
+
 type EditServerDialogProps = Omit<ServerDialogProps, 'server'> & { id: string }
 
 export function EditServerDialog(props: EditServerDialogProps) {

@@ -26,8 +26,9 @@ export function setEmbedProof(value: string) {
 }
 function embedHeaders() {
   if (window.top === window.self) return undefined
-  if (!embedProof)
+  if (!embedProof) {
     throw new Error('MCP authorization expired or could not be verified.')
+  }
   return { 'X-MCP-Embed': embedProof }
 }
 

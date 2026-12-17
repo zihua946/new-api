@@ -17,18 +17,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
-import { watchOAuthPopupClosed } from '@/features/auth/lib/oauth-bind-window'
 import type { SystemStatus } from '@/features/auth/types'
-import { useStatus } from '@/hooks/use-status'
 import { api, applyAuthBundle, isAuthBundle } from '@/lib/api'
 import { buildOAuthAuthorizationUrl } from '@/lib/oauth'
 import { requireServerSuccess } from '@/lib/server-error-message'
+import { statusQueryOptions } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { setEmbedProof } from './api'
@@ -60,7 +59,7 @@ async function silentLogin(
   const { flow_token: state, challenge } = requireServerSuccess(init.data).data
   if (!state || !challenge) throw new Error()
   const url = new URL(
-    buildOAuthAuthorizationUrl('casdoor', 'mcp.' + state, status)
+    buildOAuthAuthorizationUrl('casdoor', `mcp.${state}`, status)
   )
   if (url.protocol !== 'https:') throw new Error()
   url.searchParams.set('silentSignin', '1')
@@ -73,28 +72,32 @@ async function silentLogin(
   const code = await new Promise<string>((resolve, reject) => {
     timer = window.setTimeout(() => reject(new Error()), 12000)
     signal.addEventListener('abort', () => reject(new Error()), { once: true })
-    frame.onload = () => {
+    frame.addEventListener('load', () => {
+      if (!frame.contentWindow) return
       let callback: URL
       try {
-        callback = new URL(frame.contentWindow!.location.href)
+        callback = new URL(frame.contentWindow.location.href)
       } catch {
         return
       }
       if (
         callback.origin !== window.location.origin ||
         callback.pathname !== '/oauth/casdoor'
-      )
+      ) {
         return
+      }
       const params = callback.searchParams
+      const code = params.get('code')
       if (
-        params.get('state') !== 'mcp.' + state ||
+        params.get('state') !== `mcp.${state}` ||
         params.getAll('state').length !== 1 ||
+        !code ||
         params.getAll('code').length !== 1 ||
         params.has('error')
-      )
+      ) {
         reject(new Error())
-      else resolve(params.get('code')!)
-    }
+      } else resolve(code)
+    })
     document.body.append(frame)
   }).finally(() => {
     window.clearTimeout(timer)
@@ -113,30 +116,24 @@ async function silentLogin(
 
 export function EmbeddedMarket({ children }: { children: ReactNode }) {
   const { t } = useTranslation()
-  const { status, loading } = useStatus()
   const cache = useQueryClient()
   const sid = useAuthStore((s) => s.auth.session?.sid)
   const [ready, setReady] = useState<string>()
   const [failed, setFailed] = useState(false)
   const [attempt, retry] = useState(0)
   useEffect(() => {
-    if (loading) return
-    const origins = status?.mcp_embed_origins
-    if (
-      !status?.mcp_enabled ||
-      !origins?.length ||
-      window.parent === window ||
-      window.parent !== window.top
-    ) {
+    if (window.parent === window || window.parent !== window.top) {
       setFailed(true)
       return
     }
+    let status: SystemStatus
     const abort = new AbortController()
     const nonce = crypto.randomUUID()
     let proof = ''
     const unsubscribe = useAuthStore.subscribe((state, previous) => {
-      if (proof && state.auth.session?.sid !== previous.auth.session?.sid)
+      if (proof && state.auth.session?.sid !== previous.auth.session?.sid) {
         stop()
+      }
     })
     let received = false
     let timer = window.setTimeout(stop, 20000)
@@ -155,7 +152,7 @@ export function EmbeddedMarket({ children }: { children: ReactNode }) {
           method: 'DELETE',
           keepalive: true,
           headers: {
-            Authorization: 'Bearer ' + token,
+            Authorization: `Bearer ${token}`,
             'X-MCP-Request': '1',
             'X-MCP-Embed': proof,
           },
@@ -167,10 +164,11 @@ export function EmbeddedMarket({ children }: { children: ReactNode }) {
       if (
         abort.signal.aborted ||
         event.source !== window.parent ||
-        !origins?.includes(event.origin) ||
+        !status.mcp_embed_origins?.includes(event.origin) ||
         event.data?.nonce !== nonce
-      )
+      ) {
         return
+      }
       if (event.data.type === 'mcp.logout') {
         stop()
         return
@@ -180,13 +178,15 @@ export function EmbeddedMarket({ children }: { children: ReactNode }) {
         event.data.type !== 'mcp.ticket' ||
         typeof event.data.ticket !== 'string' ||
         event.data.ticket.length !== 43
-      )
+      ) {
         return
+      }
       received = true
       const embed = { origin: event.origin, nonce, ticket: event.data.ticket }
       try {
-        if (!useAuthStore.getState().auth.user)
-          await silentLogin(status!, embed, abort.signal)
+        if (!useAuthStore.getState().auth.user) {
+          await silentLogin(status, embed, abort.signal)
+        }
         const current = useAuthStore.getState().auth.session?.sid
         const res = await api.post('/api/mcp/embed/verify', embed, {
           signal: abort.signal,
@@ -200,8 +200,9 @@ export function EmbeddedMarket({ children }: { children: ReactNode }) {
           !current ||
           current !== useAuthStore.getState().auth.session?.sid ||
           !match?.proof
-        )
+        ) {
           throw new Error()
+        }
         proof = match.proof
         setEmbedProof(proof)
         window.clearTimeout(timer)
@@ -215,17 +216,26 @@ export function EmbeddedMarket({ children }: { children: ReactNode }) {
       }
     }
     setFailed(false)
-    window.addEventListener('message', receive)
-    window.addEventListener('pagehide', stop)
-    for (const origin of origins)
-      window.parent.postMessage({ type: 'mcp.ready', nonce }, origin)
-    return () => {
-      window.removeEventListener('message', receive)
-      window.removeEventListener('pagehide', stop)
-      stop()
-    }
-  }, [attempt, cache, loading, status])
-  if (failed || (ready && ready !== sid))
+    // Login clears the session cache. Keep a single handshake per load,
+    // independent of subsequent status refetches.
+    const { signal } = abort
+    window.addEventListener('pagehide', stop, { signal })
+    void cache
+      .fetchQuery(statusQueryOptions)
+      .then((data) => {
+        if (signal.aborted) return
+        status = data as SystemStatus
+        const origins = status?.mcp_embed_origins
+        if (!status?.mcp_enabled || !origins?.length) return stop()
+        window.addEventListener('message', receive, { signal })
+        for (const origin of origins) {
+          window.parent.postMessage({ type: 'mcp.ready', nonce }, origin)
+        }
+      })
+      .catch(stop)
+    return stop
+  }, [attempt, cache])
+  if (failed || (ready && ready !== sid)) {
     return (
       <ErrorState
         title={t('MCP authorization expired or could not be verified.')}
@@ -241,62 +251,9 @@ export function EmbeddedMarket({ children }: { children: ReactNode }) {
         }
       />
     )
+  }
   if (!ready) return <LoadingState />
   return children
-}
-
-// The callback is already processed by the gateway. Only signal completion
-// across same-origin windows, then read the authoritative connection state.
-export function useAuthorizationWindow(userID?: number) {
-  const { t } = useTranslation()
-  const cache = useQueryClient()
-  const [url, blocked] = useState('')
-  const [pending, setPending] = useState(false)
-  const cleanup = useRef<() => void>(() => {})
-  useEffect(() => () => cleanup.current(), [])
-  function start(target: string, popup: Window | null) {
-    if (!popup || popup.closed) {
-      blocked(target)
-      return
-    }
-    blocked('')
-    cleanup.current()
-    const name = crypto.randomUUID()
-    popup.sessionStorage.setItem('mcp:popup', name)
-    const channel =
-      typeof BroadcastChannel !== 'undefined'
-        ? new BroadcastChannel('mcp:' + name)
-        : null
-    const stop = watchOAuthPopupClosed(popup, finish)
-    const timeout = window.setTimeout(finish, 600000)
-    function finish() {
-      cleanup.current()
-      setPending(false)
-      void cache.invalidateQueries({ queryKey: ['mcp', 'catalog', userID] })
-    }
-    cleanup.current = () => {
-      cleanup.current = () => {}
-      stop()
-      window.clearTimeout(timeout)
-      channel?.close()
-      if (!popup.closed) popup.close()
-    }
-    if (channel) channel.onmessage = finish
-    setPending(true)
-    popup.opener = null
-    popup.location.replace(target)
-  }
-  const fallback = url ? (
-    <ErrorState
-      title={t('OAuth pop-up was blocked')}
-      action={
-        <Button onClick={() => start(url, window.open('', '_blank'))}>
-          {t('Authorize')}
-        </Button>
-      }
-    />
-  ) : null
-  return { pending, start, fallback }
 }
 
 export function PopupResult({ failed }: { failed: boolean }) {
@@ -306,7 +263,7 @@ export function PopupResult({ failed }: { failed: boolean }) {
     if (!id) return
     sessionStorage.removeItem('mcp:popup')
     if (typeof BroadcastChannel !== 'undefined') {
-      const channel = new BroadcastChannel('mcp:' + id)
+      const channel = new BroadcastChannel(`mcp:${id}`)
       channel.postMessage('complete')
       channel.close()
     }

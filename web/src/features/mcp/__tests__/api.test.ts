@@ -92,9 +92,10 @@ test('my servers and personal details use separate owner-scoped endpoints', asyn
     data: { success: true, data: { items: [], total: 0, mine_total: 0 } },
   })
   await listServers(false, 2, 'Tools', true)
-  expect(get).toHaveBeenLastCalledWith('/api/mcp/connections', {
-    params: { page: 2, search: 'Tools' },
-  })
   await serverDetails('personal', false)
-  expect(get).toHaveBeenLastCalledWith('/api/mcp/personal/personal')
+  expect(get.mock.calls.map(([url]) => url)).toEqual([
+    '/api/mcp/connections',
+    '/api/mcp/personal/personal',
+  ])
+  expect(get.mock.calls[0][1]?.params).toEqual({ page: 2, search: 'Tools' })
 })

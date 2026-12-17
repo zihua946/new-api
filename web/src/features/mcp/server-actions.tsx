@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { ChevronDown, FileJson, Pencil, Plus } from 'lucide-react'
+import { lazy } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
@@ -57,5 +58,40 @@ export function AddServerMenu(props: {
         </DropdownMenuGroup>
       </DropdownMenuContent>
     </DropdownMenu>
+  )
+}
+
+export const ServerEditor = lazy(() => import('./server-dialog'))
+
+export function ServerPagination({
+  total,
+  page,
+  pending,
+  onPage,
+}: {
+  total?: number
+  page: number
+  pending: boolean
+  onPage: (page: number) => void
+}) {
+  const { t } = useTranslation()
+  if (total === undefined || (total <= 50 && page === 1)) return null
+  return (
+    <div className='flex justify-end gap-2'>
+      <Button
+        variant='outline'
+        disabled={page <= 1 || pending}
+        onClick={() => onPage(page - 1)}
+      >
+        {t('Previous')}
+      </Button>
+      <Button
+        variant='outline'
+        disabled={page * 50 >= total || pending}
+        onClick={() => onPage(page + 1)}
+      >
+        {t('Next')}
+      </Button>
+    </div>
   )
 }

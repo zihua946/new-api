@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useSearch } from '@tanstack/react-router'
 import { RefreshCw, Search } from 'lucide-react'
-import { lazy, Suspense, useState } from 'react'
+import { Suspense, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -31,6 +31,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { watchOAuthPopupClosed } from '@/features/auth/lib/oauth-bind-window'
 import {
   SecureVerificationDialog,
   useSecureVerification,
@@ -41,7 +42,6 @@ import { formatNumber } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { AddServerMenu } from './add-server-menu'
 import {
   listServers,
   mutateServer,
@@ -49,40 +49,29 @@ import {
   type MCPServer,
 } from './api'
 import { ConnectionDetails } from './connection-details'
-import { EmbeddedMarket, PopupResult, useAuthorizationWindow } from './embed'
+import { EmbeddedMarket, PopupResult } from './embed'
+import { AddServerMenu, ServerEditor, ServerPagination } from './server-actions'
 import { ServerCard } from './server-card'
-
-const ServerDialog = lazy(() =>
-  import('./server-dialog').then((module) => ({ default: module.ServerDialog }))
-)
-const EditServerDialog = lazy(() =>
-  import('./server-dialog').then((module) => ({
-    default: module.EditServerDialog,
-  }))
-)
-const ImportDialog = lazy(() =>
-  import('./server-dialog').then((module) => ({ default: module.ImportDialog }))
-)
 
 interface MutationInput {
   method: 'POST' | 'PUT' | 'DELETE'
   path: string
   body?: string
-  verify?: boolean
-  connectSaved?: boolean
   enterMine?: boolean
 }
 
 export function MarketplacePage() {
   const { embed, popup } = useSearch({ strict: false })
-  if (popup && window.self === window.top)
+  if (popup && window.self === window.top) {
     return <PopupResult failed={popup === 'failed'} />
-  if (embed || window.top !== window.self)
+  }
+  if (embed || window.top !== window.self) {
     return (
       <EmbeddedMarket>
         <MarketplaceCatalog embedded />
       </EmbeddedMarket>
     )
+  }
   return <MarketplaceCatalog />
 }
 
@@ -103,7 +92,6 @@ function MarketplaceCatalog({ embedded = false }: { embedded?: boolean }) {
   const [filter, setFilter] = useState('')
   const [page, setPage] = useState(1)
   const [editing, setEditing] = useState<string | null>(null)
-  const [importing, setImporting] = useState(false)
   const [confirming, setConfirming] = useState<{
     server: MCPServer
     action: 'remove' | 'deleteAuthorization'
@@ -121,7 +109,10 @@ function MarketplaceCatalog({ embedded = false }: { embedded?: boolean }) {
     mutationFn: async (input: MutationInput) => {
       const body = input.body ?? '{}'
       let proof: string | undefined
-      if (input.verify) {
+      if (
+        input.method === 'PUT' &&
+        input.path.startsWith('/api/mcp/personal/')
+      ) {
         const verified = await verification.requestVerification({
           scope: 'mcp.connect',
           context: {
@@ -132,8 +123,10 @@ function MarketplaceCatalog({ embedded = false }: { embedded?: boolean }) {
         if (!verified) return
         proof = verified.proof_token
       }
+      const connectSaved =
+        input.method === 'POST' && input.path.startsWith('/api/mcp/personal')
       const mayAuthorize =
-        input.connectSaved ||
+        connectSaved ||
         (input.method === 'POST' &&
           /^\/api\/mcp\/connections\/[^/]+$/.test(input.path))
       const reserved =
@@ -143,9 +136,8 @@ function MarketplaceCatalog({ embedded = false }: { embedded?: boolean }) {
       try {
         let result = await mutateServer(input.method, input.path, body, proof)
         setEditing(null)
-        setImporting(false)
         setConfirming(null)
-        if (input.connectSaved) {
+        if (connectSaved) {
           enterMine = true
           const id =
             result.id ?? (result.ids?.length === 1 ? result.ids[0] : undefined)
@@ -272,7 +264,7 @@ function MarketplaceCatalog({ embedded = false }: { embedded?: boolean }) {
               <AddServerMenu
                 pending={pending}
                 onManual={() => setEditing('new')}
-                onImport={() => setImporting(true)}
+                onImport={() => setEditing('import')}
               />
             </div>
           )}
@@ -385,71 +377,22 @@ function MarketplaceCatalog({ embedded = false }: { embedded?: boolean }) {
                 )}
               </TabsContent>
             </Tabs>
-            {query.data && (query.data.total > 50 || page > 1) && (
-              <div className='flex justify-end gap-2'>
-                <Button
-                  variant='outline'
-                  disabled={page <= 1 || query.isFetching}
-                  onClick={() => setPage(page - 1)}
-                >
-                  {t('Previous')}
-                </Button>
-                <Button
-                  variant='outline'
-                  disabled={page * 50 >= query.data.total || query.isFetching}
-                  onClick={() => setPage(page + 1)}
-                >
-                  {t('Next')}
-                </Button>
-              </div>
-            )}
+            <ServerPagination
+              page={page}
+              total={query.data?.total}
+              pending={query.isFetching}
+              onPage={setPage}
+            />
           </>
         )}
         <Suspense fallback={<LoadingState />}>
-          {editing === 'new' && (
-            <ServerDialog
+          {editing && (
+            <ServerEditor
+              editing={editing}
               hidden={verification.isActive}
               pending={pending}
               onClose={() => setEditing(null)}
-              onSave={(value) =>
-                perform({
-                  method: 'POST',
-                  path: '/api/mcp/personal',
-                  body: JSON.stringify(value),
-                  connectSaved: true,
-                })
-              }
-            />
-          )}
-          {editing && editing !== 'new' && (
-            <EditServerDialog
-              id={editing}
-              hidden={verification.isActive}
-              pending={pending}
-              onClose={() => setEditing(null)}
-              onSave={(value) =>
-                perform({
-                  method: 'PUT',
-                  path: `/api/mcp/personal/${editing}`,
-                  body: JSON.stringify(value),
-                  verify: true,
-                })
-              }
-            />
-          )}
-          {importing && (
-            <ImportDialog
-              hidden={verification.isActive}
-              pending={pending}
-              onClose={() => setImporting(false)}
-              onImport={(body) =>
-                perform({
-                  method: 'POST',
-                  path: '/api/mcp/personal/import',
-                  body,
-                  connectSaved: true,
-                })
-              }
+              onSubmit={perform}
             />
           )}
         </Suspense>
@@ -524,4 +467,58 @@ function MarketplaceCatalog({ embedded = false }: { embedded?: boolean }) {
       </div>
     </Main>
   )
+}
+
+// The callback is already processed by the gateway. Only signal completion
+// across same-origin windows, then read the authoritative connection state.
+function useAuthorizationWindow(userID?: number) {
+  const { t } = useTranslation()
+  const cache = useQueryClient()
+  const [url, blocked] = useState('')
+  const [pending, setPending] = useState(false)
+  const cleanup = useRef<() => void>(() => {})
+  useEffect(() => () => cleanup.current(), [])
+  function start(target: string, popup: Window | null) {
+    if (!popup || popup.closed) {
+      blocked(target)
+      return
+    }
+    blocked('')
+    cleanup.current()
+    const name = crypto.randomUUID()
+    popup.sessionStorage.setItem('mcp:popup', name)
+    const channel =
+      typeof BroadcastChannel !== 'undefined'
+        ? new BroadcastChannel(`mcp:${name}`)
+        : null
+    const stop = watchOAuthPopupClosed(popup, finish)
+    const timeout = window.setTimeout(finish, 600000)
+    function finish() {
+      cleanup.current()
+      setPending(false)
+      void cache.invalidateQueries({ queryKey: ['mcp', 'catalog', userID] })
+    }
+    cleanup.current = () => {
+      cleanup.current = () => {}
+      stop()
+      window.clearTimeout(timeout)
+      channel?.close()
+      if (!popup.closed) popup.close()
+    }
+    channel?.addEventListener('message', finish)
+    setPending(true)
+    popup.opener = null
+    popup.location.replace(target)
+  }
+  const fallback = url ? (
+    <ErrorState
+      title={t('OAuth pop-up was blocked')}
+      action={
+        <Button onClick={() => start(url, window.open('', '_blank'))}>
+          {t('Authorize')}
+        </Button>
+      }
+    />
+  ) : null
+  return { pending, start, fallback }
 }
