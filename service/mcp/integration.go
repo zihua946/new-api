@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -32,27 +33,38 @@ type IntegrationIdentity struct {
 
 func integrationForKey(user *model.User, token *model.Token) (*IntegrationIdentity, error) {
 	denied := fail(403, "API key access is denied.")
-	var bindings []model.UserOAuthBinding
-	err := model.DB.Where("user_id = ? AND model_token_id = ?", user.Id, token.Id).Limit(2).Find(&bindings).Error
+	// Count all bindings, including those whose provider is missing or disabled.
+	var bindings []struct {
+		model.UserOAuthBinding
+		Enabled                              bool
+		UserIdField, WellKnown, AccessPolicy string
+	}
+	err := model.DB.Model(&model.UserOAuthBinding{}).Table("user_oauth_bindings AS b").
+		Select("b.id, b.provider_id, b.provider_user_id, p.enabled, p.user_id_field, p.well_known, p.access_policy").
+		Joins("LEFT JOIN custom_oauth_providers AS p ON p.id = b.provider_id").
+		Where("b.user_id = ? AND b.model_token_id = ?", user.Id, token.Id).
+		Limit(2).Find(&bindings).Error
 	if err != nil {
 		return nil, DatabaseUnavailable()
 	}
-	if len(bindings) != 1 || bindings[0].ProviderUserId == "" {
+	if len(bindings) != 1 {
 		return nil, denied
 	}
 	binding := bindings[0]
-	provider, err := model.GetCustomOAuthProviderById(binding.ProviderId)
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, DatabaseUnavailable()
-	}
-	if err != nil || !provider.Enabled || provider.UserIdField != "sub" || provider.WellKnown == "" || provider.AccessPolicy != "" {
+	if binding.ProviderUserId == "" || !binding.Enabled || binding.UserIdField != "sub" || binding.WellKnown == "" || binding.AccessPolicy != "" {
 		return nil, denied
 	}
 	return &IntegrationIdentity{
 		UserID: user.Id, AuthVersion: user.AuthVersion, TokenID: token.Id, KeyHash: model.AccessTokenFingerprint(token.Key),
 		BindingID: binding.Id, ProviderID: binding.ProviderId, SubjectHash: model.AccessTokenFingerprint(binding.ProviderUserId),
-		IssuerHash: model.AccessTokenFingerprint(provider.WellKnown),
+		IssuerHash: model.AccessTokenFingerprint(binding.WellKnown),
 	}, nil
+}
+
+// The gateway and host APIs accept backend credentials only. Browser metadata
+// is an additional rejection signal, never a substitute for API key validation.
+func IsBrowserRequest(r *http.Request) bool {
+	return r.Header.Values("Origin") != nil || r.Header.Values("Sec-Fetch-Site") != nil || r.Header.Values("Sec-Fetch-Mode") != nil
 }
 
 func AuthenticateIntegration(c *gin.Context) (*IntegrationIdentity, error) {
@@ -159,18 +171,11 @@ func CheckEmbed(proof string, session model.AuthSessionIdentity) error {
 
 func (identity IntegrationIdentity) ValidatedUser() (*model.User, error) {
 	denied := fail(403, "API key access is denied.")
-	key, err := model.GetTokenByIds(identity.TokenID, identity.UserID)
+	user, key, err := model.GetMCPPrincipalByID(identity.TokenID, identity.UserID)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, DatabaseUnavailable()
 	}
-	if err != nil || !gatewayKeyActive(key) {
-		return nil, denied
-	}
-	user, err := model.GetUserById(identity.UserID, false)
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, DatabaseUnavailable()
-	}
-	if err != nil || user.Status != common.UserStatusEnabled {
+	if err != nil || !gatewayKeyActive(key) || user.Status != common.UserStatusEnabled {
 		return nil, denied
 	}
 	current, err := integrationForKey(user, key)

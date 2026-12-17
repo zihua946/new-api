@@ -273,17 +273,13 @@ func MCPServerDetails(c *gin.Context) {
 	common.ApiSuccess(c, view)
 }
 
-func MCPMembership(c *gin.Context) {
+func MCPRemoveSubscription(c *gin.Context) {
 	server, err := model.GetMCPServerForUser(c.Param("id"), c.GetInt("id"))
 	if err == nil && server.OwnerUserID != 0 {
 		err = gorm.ErrRecordNotFound
 	}
 	if err == nil {
-		if c.Request.Method == http.MethodDelete {
-			err = model.RemoveMCPConnection(c.GetInt("id"), server.ID)
-		} else {
-			_, _, err = model.EnsureMCPConnection(c.GetInt("id"), server.ID)
-		}
+		err = model.RemoveMCPConnection(c.GetInt("id"), server.ID)
 	}
 	mcpAudit(c, c.GetInt("id"), "mcp.connection.change", err == nil)
 	if err != nil {

@@ -37,11 +37,11 @@ func SetWebRouter(router *gin.Engine, assets WebAssets, pluginDispatcher gin.Han
 		middleware.Cache(),
 		middleware.ServeFrontendFiles(frontendFS),
 		func(c *gin.Context) {
-			if strings.HasPrefix(c.Request.RequestURI, "/v1") || strings.HasPrefix(c.Request.RequestURI, "/api") || strings.HasPrefix(c.Request.RequestURI, "/assets") {
+			path := strings.TrimSuffix(c.Request.URL.Path, "/")
+			if strings.HasPrefix(path, "/mcp/") || strings.HasPrefix(c.Request.RequestURI, "/v1") || strings.HasPrefix(c.Request.RequestURI, "/api") || strings.HasPrefix(c.Request.RequestURI, "/assets") {
 				controller.RelayNotFound(c)
 				return
 			}
-			path := strings.TrimSuffix(c.Request.URL.Path, "/")
 			query := c.Request.URL.Query()
 			c.Header("Cache-Control", "no-cache")
 			// Only the marketplace may receive an external framing grant. A

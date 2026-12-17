@@ -9,7 +9,6 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service/authz"
 	mcpsvc "github.com/QuantumNous/new-api/service/mcp"
-	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
 )
 
@@ -31,7 +30,7 @@ func SetMCPRouter(engine *gin.Engine) {
 			c.AbortWithStatus(http.StatusForbidden)
 			return
 		}
-		if c.Request.Method != http.MethodGet && (c.GetHeader("X-MCP-Request") != "1" || c.GetHeader("Sec-Fetch-Site") == "cross-site" || !mcpsvc.AllowedOrigin(c.GetHeader("Origin"))) {
+		if c.Request.Method != http.MethodGet && (c.GetHeader("X-MCP-Request") != "1" || c.GetHeader("Sec-Fetch-Site") == "cross-site" || !mcpsvc.AllowedDashboardOrigin(c.GetHeader("Origin"))) {
 			c.AbortWithStatus(http.StatusForbidden)
 			return
 		}
@@ -65,8 +64,7 @@ func SetMCPRouter(engine *gin.Engine) {
 	})
 	session.GET("/marketplace", controller.MCPList)
 	session.GET("/connections", controller.MCPList)
-	session.POST("/subscriptions/:id", controller.MCPMembership)
-	session.DELETE("/subscriptions/:id", controller.MCPMembership)
+	session.DELETE("/subscriptions/:id", controller.MCPRemoveSubscription)
 	session.GET("/personal/:id", controller.MCPServerDetails)
 	session.POST("/personal", controller.MCPWriteServer)
 	session.POST("/personal/import", controller.MCPWriteServer)
@@ -86,7 +84,7 @@ func SetMCPRouter(engine *gin.Engine) {
 	integrations := engine.Group("/api/integrations/mcp", gate, middleware.RouteTag("api"), middleware.DisableCache(), ingress)
 	// Only the host backend uses these endpoints.
 	integrations.Use(func(c *gin.Context) {
-		if c.GetHeader("Origin") != "" || c.GetHeader("Sec-Fetch-Site") != "" {
+		if mcpsvc.IsBrowserRequest(c.Request) {
 			c.AbortWithStatus(http.StatusForbidden)
 			return
 		}
@@ -97,19 +95,11 @@ func SetMCPRouter(engine *gin.Engine) {
 	integrations.GET("/connections", controller.MCPList)
 	integrations.GET("/connections/:id", controller.MCPIntegrationConnection)
 
-	// Keep the data path outside dashboard gzip and model relay middleware.
-	// Browser clients use explicit API keys, not dashboard cookies. Allow the
-	// protocol's extensible Mcp-Param-* headers; Authorization needs an explicit
-	// entry because CORS header wildcards never cover it.
-	proxy := engine.Group("/mcp", gate, cors.New(cors.Config{
-		AllowOriginFunc: mcpsvc.AllowedOrigin,
-		AllowMethods:    []string{http.MethodGet, http.MethodPost, http.MethodDelete, http.MethodOptions},
-		AllowHeaders:    []string{"Authorization", "*"},
-		ExposeHeaders:   []string{"Mcp-Session-Id", "Mcp-Protocol-Version", "WWW-Authenticate", "Retry-After"},
-	}), middleware.RouteTag("mcp"), ingress)
-	proxy.OPTIONS("/*path", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	// Deny preflights explicitly so unmatched OPTIONS cannot reach the relay's permissive CORS middleware.
+	denyPreflight := func(c *gin.Context) { c.AbortWithStatus(http.StatusForbidden) }
+	engine.OPTIONS("/api/integrations/mcp/*path", gate, denyPreflight)
+	proxy := engine.Group("/mcp", gate, middleware.RouteTag("mcp"), ingress)
+	proxy.OPTIONS("/*path", denyPreflight)
 	gateway := mcpsvc.Gateway(middleware.MCPToolRateLimit())
-	proxy.POST("/*path", gateway)
-	proxy.GET("/*path", gateway)
-	proxy.DELETE("/*path", gateway)
+	proxy.Match([]string{http.MethodGet, http.MethodPost, http.MethodDelete}, "/:id", gateway)
 }

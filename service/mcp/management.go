@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"crypto/rand"
 	"errors"
 	"maps"
 	"net/http"
@@ -60,7 +59,7 @@ func ListServers(userID int, scope string, page int, search string) (*ServerPage
 	}
 	query := model.DB.Model(&model.MCPServer{})
 	result := &ServerPage{Items: []ServerView{}}
-	columns := []string{"id", "owner_user_id", "name", "description", "gateway_path", "enabled", "revision", "edit_revision"}
+	columns := []string{"id", "owner_user_id", "name", "description", "enabled", "revision", "edit_revision"}
 	if scope == "admin" {
 		query = query.Where("owner_user_id = 0")
 		columns = append(columns, "url")
@@ -119,7 +118,7 @@ func ListServers(userID int, scope string, page int, search string) (*ServerPage
 }
 
 func serverView(server *model.MCPServer, row *model.MCPUserConnection, base string) ServerView {
-	view := ServerView{ID: server.ID, Name: server.Name, Description: server.Description, Source: "marketplace", Type: "streamable-http", GatewayURL: base + "/mcp" + server.GatewayPath + "/" + server.ID,
+	view := ServerView{ID: server.ID, Name: server.Name, Description: server.Description, Source: "marketplace", Type: "streamable-http", GatewayURL: base + "/mcp/" + server.ID,
 		Enabled: server.Enabled, Status: "disconnected", AuthorizationStatus: "unauthorized"}
 	if server.OwnerUserID != 0 {
 		view.Source = "personal"
@@ -195,8 +194,10 @@ func NormalizeServer(input ServerInput, existing *model.MCPServer) (*model.MCPSe
 	if !slices.Contains([]string{"auto", "oauth", "headers", "none"}, input.AuthMode) {
 		return nil, fail(400, "Invalid MCP authentication mode.")
 	}
-	server := &model.MCPServer{ID: strings.ToLower(rand.Text()[:8]), GatewayPath: gatewayPath(input.URL)}
-	if existing != nil {
+	server := &model.MCPServer{}
+	if existing == nil {
+		server.ID = common.GetUUID()
+	} else {
 		*server = *existing
 	}
 	if existing != nil && (existing.URL != input.URL || existing.AuthMode != input.AuthMode) {
@@ -305,55 +306,21 @@ func CreateServers(rows []*model.MCPServer) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	var err error
-	for range 8 {
-		err = model.DB.Transaction(func(tx *gorm.DB) error {
-			if err := tx.Create(&rows).Error; err != nil {
+	return model.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&rows).Error; err != nil {
+			return err
+		}
+		for _, server := range rows {
+			if server.OwnerUserID == 0 {
+				continue
+			}
+			row := model.MCPUserConnection{ID: uuid.NewString(), UserID: server.OwnerUserID, ServerID: server.ID, ServerRevision: server.Revision, Revision: uuid.NewString()}
+			if err := tx.Create(&row).Error; err != nil {
 				return err
 			}
-			for _, server := range rows {
-				if server.OwnerUserID == 0 {
-					continue
-				}
-				row := model.MCPUserConnection{ID: uuid.NewString(), UserID: server.OwnerUserID, ServerID: server.ID, ServerRevision: server.Revision, Revision: uuid.NewString()}
-				if err := tx.Create(&row).Error; err != nil {
-					return err
-				}
-			}
-			return nil
-		})
-		if err == nil {
-			return nil
 		}
-		// Retry only an actual ID collision after rolling back the entire batch.
-		// A pre-insert lookup alone cannot protect concurrent creators.
-		ids := make([]string, 0, len(rows))
-		for _, row := range rows {
-			ids = append(ids, row.ID)
-		}
-		var existing []string
-		if lookupErr := model.DB.Model(&model.MCPServer{}).Where("id IN ?", ids).Pluck("id", &existing).Error; lookupErr != nil {
-			return err
-		}
-		used := make(map[string]bool, len(existing)+len(rows))
-		for _, id := range existing {
-			used[id] = true
-		}
-		collision := false
-		for _, row := range rows {
-			if used[row.ID] {
-				if rekeyErr := replaceServerID(row, strings.ToLower(rand.Text()[:8])); rekeyErr != nil {
-					return rekeyErr
-				}
-				collision = true
-			}
-			used[row.ID] = true
-		}
-		if !collision {
-			return err
-		}
-	}
-	return err
+		return nil
+	})
 }
 
 // ConnectionStatus never includes upstream configuration or credentials.

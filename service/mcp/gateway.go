@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +19,9 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
+
+// Keep existing eight-character IDs so saved grants and callbacks remain valid.
+var serverIDPattern = regexp.MustCompile(`^([0-9a-f]{32}|[a-z0-9]{8})$`)
 
 type sessionHandle struct {
 	Upstream string
@@ -35,7 +39,7 @@ func Gateway(limit gin.HandlerFunc) gin.HandlerFunc {
 
 func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc, streams *streamLimits) {
 	// A gateway URL selects a configured server; clients cannot supply a target.
-	if !AllowedOrigin(c.GetHeader("Origin")) {
+	if IsBrowserRequest(c.Request) {
 		GatewayError(c, fail(403, i18n.MsgMCPOriginDenied))
 		return
 	}
@@ -63,9 +67,8 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc, streams *s
 		}
 		return
 	}
-	requestPath := c.Request.URL.EscapedPath()
-	id := requestPath[strings.LastIndex(requestPath, "/")+1:]
-	if !validServerID(id) {
+	id := c.Param("id")
+	if !serverIDPattern.MatchString(id) || c.Request.URL.EscapedPath() != "/mcp/"+id {
 		GatewayError(c, fail(404, "MCP server is unavailable."))
 		return
 	}
@@ -107,7 +110,7 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc, streams *s
 		}
 		c.Request.Body = io.NopCloser(bytes.NewReader(body))
 	}
-	server, row, err := activeConnection(c.Request.Context(), user.Id, id, requestPath, nil)
+	server, row, err := activeConnection(c.Request.Context(), user.Id, id, nil)
 	if err != nil {
 		GatewayError(c, err)
 		return
@@ -222,8 +225,11 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc, streams *s
 		ModifyResponse: func(response *http.Response) error {
 			call.UpstreamStatus = response.StatusCode
 			response.Header.Del("Set-Cookie")
-			response.Header.Del("Access-Control-Allow-Origin")
-			response.Header.Del("Access-Control-Allow-Credentials")
+			for name := range response.Header {
+				if strings.HasPrefix(name, "Access-Control-") {
+					response.Header.Del(name)
+				}
+			}
 			// Upstream OAuth belongs to the gateway, not the API-key caller.
 			if response.StatusCode == 401 || response.StatusCode == 403 {
 				response.Body.Close()
@@ -300,12 +306,12 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc, streams *s
 	proxy.ServeHTTP(c.Writer, c.Request.WithContext(ctx))
 }
 
-func activeConnection(ctx context.Context, userID int, serverID, gatewayPath string, previous *model.MCPUserConnection) (*model.MCPServer, *model.MCPUserConnection, error) {
+func activeConnection(ctx context.Context, userID int, serverID string, previous *model.MCPUserConnection) (*model.MCPServer, *model.MCPUserConnection, error) {
 	server, row, err := model.GetMCPGatewayConnection(ctx, userID, serverID)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil, DatabaseUnavailable()
 	}
-	if err != nil || !server.Enabled || gatewayPath != "" && gatewayPath != "/mcp"+server.GatewayPath+"/"+server.ID {
+	if err != nil || !server.Enabled || server.ID != serverID {
 		if previous != nil {
 			return nil, nil, fail(http.StatusForbidden, "MCP server is unavailable.")
 		}
@@ -333,7 +339,7 @@ func activeConnection(ctx context.Context, userID int, serverID, gatewayPath str
 // A refresh can rotate credentials without changing the connection revision.
 // Only callers about to send a particular token need an exact grant match.
 func revalidateConnection(ctx context.Context, row *model.MCPUserConnection, matchGrant bool) (*model.MCPServer, *model.MCPUserConnection, error) {
-	server, current, err := activeConnection(ctx, row.UserID, row.ServerID, "", row)
+	server, current, err := activeConnection(ctx, row.UserID, row.ServerID, row)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -61,20 +61,12 @@ func EmbedOrigins() []string {
 	return origins
 }
 
-func AllowedOrigin(origin string) bool {
+func AllowedDashboardOrigin(origin string) bool {
 	if origin == "" {
 		return true
 	}
 	base, err := PublicURL()
-	if err == nil && origin == base {
-		return true
-	}
-	for value := range strings.SplitSeq(os.Getenv("MCP_ALLOWED_ORIGINS"), ",") {
-		if value = strings.TrimSpace(value); value != "" && value == origin {
-			return true
-		}
-	}
-	return false
+	return err == nil && origin == base
 }
 
 func encryption() (cipher.AEAD, error) {

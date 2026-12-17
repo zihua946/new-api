@@ -48,7 +48,6 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"DELETE /api/mcp/embed":             accessTokenSessionRule,
 	"GET /api/mcp/marketplace":          accessTokenSessionRule,
 	"GET /api/mcp/connections":          accessTokenSessionRule,
-	"POST /api/mcp/subscriptions/:id":   accessTokenSessionRule,
 	"DELETE /api/mcp/subscriptions/:id": accessTokenSessionRule,
 	"GET /api/mcp/personal/:id":         accessTokenSessionRule,
 	"POST /api/mcp/personal":            accessTokenSessionRule,

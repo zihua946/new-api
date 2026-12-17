@@ -2,9 +2,7 @@ package model
 
 import (
 	"context"
-
 	"errors"
-
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -26,7 +24,6 @@ type MCPServer struct {
 	OwnerUserID   int       `json:"-" gorm:"not null;default:0;index"`
 	Description   string    `json:"description" gorm:"type:text"`
 	URL           string    `json:"url" gorm:"type:text;not null"`
-	GatewayPath   string    `json:"-" gorm:"type:text"`
 	AuthMode      string    `json:"auth_mode" gorm:"type:varchar(16);not null"`
 	Timeout       int       `json:"timeout"`
 	Enabled       bool      `json:"enabled"`
@@ -113,7 +110,16 @@ func GetMCPConnection(userID int, serverID string) (*MCPUserConnection, error) {
 // GetMCPPrincipal reads the key and its live owner together. Both models retain
 // GORM's soft-delete filters. Never log the bound API key, even on SQL errors.
 func GetMCPPrincipal(ctx context.Context, key string) (*User, *Token, error) {
-	db := DB.Session(&gorm.Session{Context: ctx, Logger: DB.Logger.LogMode(logger.Silent)})
+	return getMCPPrincipal(DB.WithContext(ctx), map[string]any{"key": key})
+}
+
+// Embedded sessions hold a key fingerprint and IDs, never a usable API key.
+func GetMCPPrincipalByID(tokenID, userID int) (*User, *Token, error) {
+	return getMCPPrincipal(DB, map[string]any{"tokens.id": tokenID, "tokens.user_id": userID})
+}
+
+func getMCPPrincipal(db *gorm.DB, filter map[string]any) (*User, *Token, error) {
+	db = db.Session(&gorm.Session{Logger: db.Logger.LogMode(logger.Silent)})
 	owners := db.Model(&User{}).Select("id", "status", "auth_version")
 	var result struct {
 		Token
@@ -123,7 +129,7 @@ func GetMCPPrincipal(ctx context.Context, key string) (*User, *Token, error) {
 	err := db.Model(&Token{}).
 		Select("tokens.id, tokens.user_id, ?, tokens.status, tokens.expired_time, tokens.allow_ips, u.status AS user_status, u.auth_version", clause.Column{Table: "tokens", Name: "key"}).
 		Joins("LEFT JOIN (?) AS u ON u.id = tokens.user_id", owners).
-		Where(map[string]any{"key": key}).Take(&result).Error
+		Where(filter).Take(&result).Error
 	user := &User{Id: result.UserId, Status: result.UserStatus, AuthVersion: result.AuthVersion}
 	return user, &result.Token, err
 }
@@ -140,7 +146,7 @@ func GetMCPGatewayConnection(ctx context.Context, userID int, serverID string) (
 		Connection MCPUserConnection `gorm:"embedded;embeddedPrefix:conn_"`
 	}
 	err := db.Model(&MCPServer{}).
-		Select(`mcp_servers.id, mcp_servers.url, mcp_servers.gateway_path, mcp_servers.auth_mode,
+		Select(`mcp_servers.id, mcp_servers.url, mcp_servers.auth_mode,
 			mcp_servers.timeout, mcp_servers.enabled, mcp_servers.revision, mcp_servers.headers_cipher,
 			c.id AS conn_id, c.server_revision AS conn_server_revision, c.revision AS conn_revision,
 			c.enabled AS conn_enabled, c.auth_status AS conn_auth_status, c.grant_cipher AS conn_grant_cipher, c.refresh_claim AS conn_refresh_claim`).
