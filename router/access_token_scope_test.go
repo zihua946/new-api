@@ -44,6 +44,7 @@ var accessTokenExemptRoutes = []string{
 	"GET /api/integrations/mcp/connections",
 	"GET /api/integrations/mcp/connections/:id",
 	"POST /api/integrations/mcp/embed-ticket",
+	"OPTIONS /api/integrations/mcp/*path", // Preflights are rejected before authentication.
 
 	// Anonymous account entry points.
 	"GET /api/verification",

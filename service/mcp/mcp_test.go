@@ -24,7 +24,6 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
@@ -504,21 +503,6 @@ func TestMCPOperationalEditsPreserveConnectionsAndRejectStaleWrites(t *testing.T
 				require.ErrorIs(t, model.UpdateMCPServer(current, before.Revision), model.ErrMCPConflict)
 				require.ErrorIs(t, model.DeleteMCPServer(server.ID, before.Revision), model.ErrMCPConflict)
 			}
-			details, err := mcp.ServerDetails(server.ID, 0)
-			require.NoError(t, err)
-			model.LOG_DB = model.DB
-			engine.DELETE("/api/mcp/servers/:id", controller.MCPWriteServer)
-			for _, revision := range []string{server.Revision, details.Revision} {
-				body, err := common.Marshal(mcp.ServerInput{Revision: revision})
-				require.NoError(t, err)
-				response := httptest.NewRecorder()
-				engine.ServeHTTP(response, httptest.NewRequest(http.MethodDelete, "/api/mcp/servers/"+server.ID, strings.NewReader(string(body))))
-				status := http.StatusConflict
-				if revision == details.Revision {
-					status = http.StatusOK
-				}
-				assert.Equal(t, status, response.Code, response.Body.String())
-			}
 		})
 	}
 }
@@ -972,6 +956,10 @@ func TestMCPServerManagementSessionAndCSRF(t *testing.T) {
 				assert.Contains(t, detail.Header().Get("Cache-Control"), "no-store")
 			}
 			path := base + "/" + servers[0].ID
+			// A display edit leaves the authorization revision unchanged. Only the
+			// latest management revision may delete the server.
+			servers[0].Name = "Renamed"
+			require.NoError(t, model.UpdateMCPServer(&servers[0], servers[0].ManagementRevision()))
 			body := fmt.Sprintf(`{"revision":%q}`, servers[0].ManagementRevision())
 			if !personal {
 				p.request("GET", path, p.session, "", 403)
@@ -979,7 +967,7 @@ func TestMCPServerManagementSessionAndCSRF(t *testing.T) {
 				assert.NotContains(t, p.request("GET", base, token, "", 200).Body.String(), "private-upstream-key")
 			}
 			p.request("PUT", path, token, create, 403)
-			p.request("DELETE", path, token, `{"revision":"stale"}`, 409)
+			p.request("DELETE", path, token, fmt.Sprintf(`{"revision":%q}`, servers[0].Revision), 409)
 			p.checkWrite("DELETE", path, token, body)
 			p.request("DELETE", path, token, body, 404)
 			_, err := model.GetMCPServer(servers[0].ID)
