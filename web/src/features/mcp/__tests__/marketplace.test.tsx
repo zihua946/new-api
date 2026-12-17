@@ -139,35 +139,6 @@ test.each([
   }
 )
 
-test('an old check failure cannot override an enabled connection', async () => {
-  const server = {
-    ...market,
-    status: 'connected',
-    authorization_status: 'authorized',
-    has_connection: true,
-    check_status: 'error',
-    check_error: 'authorization',
-  }
-  vi.spyOn(api, 'get').mockResolvedValue({
-    data: { success: true, data: { items: [server], total: 1, mine_total: 1 } },
-  })
-  const request = vi.spyOn(api, 'request')
-  await renderMarketplace('mine')
-  const row = within(await screen.findByRole('article', { name: market.name }))
-  expect(row.getByRole('switch')).toBeChecked()
-  expect(row.getByText('Connected')).toBeVisible()
-  expect(row.queryByText('Check failed')).not.toBeInTheDocument()
-  expect(
-    row.queryByText('Authorization required again')
-  ).not.toBeInTheDocument()
-  expect(row.getByRole('button', { name: 'Remove Market tools' })).toBeEnabled()
-  expect(
-    row.queryByRole('button', { name: 'Delete authorization' })
-  ).not.toBeInTheDocument()
-  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
-  expect(request).not.toHaveBeenCalled()
-})
-
 test.each([
   ['marketplace', 'Manually enter configuration', 'Add MCP server'],
   ['marketplace', 'Paste JSON configuration', 'Import MCP configuration'],
@@ -204,7 +175,8 @@ test('the market connection dot follows the switch even when a paused grant and 
       has_connection: true,
       authorization_status: 'authorized',
       status: paused ? 'paused' : 'connected',
-      check_status: 'ok',
+      check_status: paused ? 'ok' : 'error',
+      check_error: paused ? '' : 'authorization',
     }
     return {
       data: {
@@ -228,7 +200,13 @@ test('the market connection dot follows the switch even when a paused grant and 
   expect(within(row).getByRole('img', { name: 'Connected' })).toHaveClass(
     'bg-success'
   )
-  expect(row).not.toHaveTextContent('Authorized')
+  expect(row).not.toHaveTextContent(
+    /Authorized|Check failed|Authorization required again/
+  )
+  expect(
+    within(row).getByRole('button', { name: 'Remove Market tools' })
+  ).toBeEnabled()
+  expect(request).not.toHaveBeenCalled()
 
   await user.click(toggle)
   await waitFor(() => expect(toggle).not.toBeChecked())

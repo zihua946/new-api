@@ -76,7 +76,7 @@ curl -X DELETE "$BASE/api/billing-units/$UNIT_ID/members/$ALICE_ID" \
 
 成员本人仍使用原生 Token 管理接口及个人消费日志接口。此轮资金注入为管理员测试/运营接口，不是支付宝充值；负责人在线购买单元订阅/充值的支付入口尚未交付，不能用管理员凭证下发前端代替。
 
-known-engine 通过[可信平台身份接口](#可信平台身份接口)按 Casdoor 身份获取个人模型 Token。启用 `MODEL_GATEWAY_ENABLED` 后，登录时就会调用该接口，按需开通 new-api 用户。模型任务取钥、MCP 管理首次取钥或发起 MCP 授权也可触发开户。
+known-engine 通过[可信平台身份接口](#可信平台身份接口)按 Casdoor 身份获取个人模型 Token。启用 `MODEL_GATEWAY_ENABLED` 后，登录时就会调用该接口，按需开通 new-api 用户。模型任务首次取钥也可触发开户。
 
 ## 验证与升级
 
@@ -106,9 +106,9 @@ MODEL_GATEWAY_TEST_MYSQL_URL='...' MODEL_GATEWAY_TEST_NEW_API_BINARY='...' \
 
 ## 可信平台身份接口
 
-`POST /api/integrations/model-credentials` 受 `RootAuth` 保护，供已完成 SSO 验证的受信任平台后端调用。后端使用只含 `model_credentials:write` 的 Root PAT，或使用[指纹已配置的旧版 Root 令牌](authentication.md#升级注意事项)。这两种服务凭据也可用于[发起 MCP 授权](../service/mcp/INTEGRATION.md#授权和回跳)，只保存在服务端，严禁发给浏览器、业务用户或用于模型推理。
+`POST /api/integrations/model-credentials` 受 `RootAuth` 保护，供已完成 SSO 验证的受信任平台后端调用。后端使用只含 `model_credentials:write` 的 Root PAT，或使用[指纹已配置的旧版 Root 令牌](authentication.md#升级注意事项)。这两种服务凭据只保存在服务端，严禁发给浏览器、业务用户或用于模型推理。
 
-取钥接口也接受有效的 Root 面板登录会话。发起 MCP 授权则必须使用上述服务凭据。普通模型 Token 无法调用这两个接口。调用方通过已验证的身份请求密钥，不能指定 native 用户、付款账户、额度或角色。
+取钥接口也接受有效的 Root 面板登录会话。普通模型 Token 无法调用取钥接口。调用方通过已验证的身份请求密钥，不能指定 native 用户、付款账户、额度或角色。
 
 ```json
 {"provider_id": 1, "issuer": "https://sso.example.com", "subject": "immutable-sso-subject", "display_name": "张三"}
@@ -120,7 +120,7 @@ MODEL_GATEWAY_TEST_MYSQL_URL='...' MODEL_GATEWAY_TEST_NEW_API_BINARY='...' \
 {"success": true, "message": "", "data": {"user_id": 12, "token_id": 34, "key": "sk-<personal-model-token>"}}
 ```
 
-- `data.user_id` 是 new-api 用户 ID，`data.token_id` 是个人模型 Token 的记录 ID，对应绑定中的 `model_token_id`。调用模型、查询 MCP 市场等操作使用 `Authorization: Bearer <data.key>`，保留 `key` 已有的 `sk-` 前缀。两个 ID 都不能代替密钥。
+- `data.user_id` 是 new-api 用户 ID，`data.token_id` 是个人模型 Token 的记录 ID，对应绑定中的 `model_token_id`。调用模型、[查询本人 MCP 连接和调用工具](../service/mcp/INTEGRATION.md)使用 `Authorization: Bearer <data.key>`，保留 `key` 已有的 `sk-` 前缀。两个 ID 都不能代替密钥。
 - `display_name` 为可选显示名，来自受信任平台已经验证的 SSO `name`，不能取浏览器自行提交的任意资料。首次开户写入；后续断言仅在非空且有变化时更新。去除首尾空白后最多保留 20 个 Unicode 字符；省略或全空白保留原值，首次无值沿用 `SSO user`。
 - 显示名允许重复，绝不用于查找或合并账户；原有 username、用户 ID、身份绑定、模型 Token、权限、余额和账单关系不变。不新增表或唯一约束。
 - 已有模型 Token 绑定的账户直接使用该 OAuth 提供商登录时，也从验证后的用户资料更新显示名。普通 OAuth 账户（`model_token_id=0`）沿用原有行为。同步发生于登录/获取模型凭证时，不运行定时同步；SSO 改名后旧页面可能需重新登录或刷新。

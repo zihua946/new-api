@@ -23,7 +23,6 @@ import { expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 
-import { MCPConnectionControls } from '../connection-controls'
 import { ConnectionDetails } from '../connection-details'
 import { importServerNames, parseHeaders } from '../schema'
 import { ServerCard } from '../server-card'
@@ -168,72 +167,6 @@ test('an empty import disables submission and presents an accessible editor', ()
   expect(
     screen.getByRole('textbox', { name: 'MCP JSON configuration' })
   ).toBeVisible()
-})
-
-test('the connection switch pauses and resumes saved credentials and is disabled while pending', async () => {
-  const user = userEvent.setup()
-  const onToggle = vi.fn()
-  const server = {
-    id: 'server',
-    name: 'Credit',
-    type: 'streamable-http',
-    gateway_url: 'https://gateway.example/mcp/server',
-    enabled: true,
-    has_connection: true,
-    status: 'connected' as const,
-    authorization_status: 'authorized' as const,
-  }
-  const { rerender } = render(
-    <MCPConnectionControls
-      server={server}
-      pending={false}
-      onToggle={onToggle}
-    />
-  )
-  const toggle = screen.getByRole('switch', { name: 'Connect: Credit' })
-  expect(toggle).toBeChecked()
-  await user.click(toggle)
-  expect(onToggle).toHaveBeenLastCalledWith(false)
-  rerender(
-    <MCPConnectionControls
-      server={{ ...server, status: 'paused' }}
-      pending={false}
-      onToggle={onToggle}
-    />
-  )
-  expect(toggle).not.toBeChecked()
-  toggle.focus()
-  await user.keyboard(' ')
-  expect(onToggle).toHaveBeenLastCalledWith(true)
-  rerender(
-    <MCPConnectionControls server={server} pending onToggle={onToggle} />
-  )
-  expect(toggle).toHaveAttribute('aria-disabled', 'true')
-  onToggle.mockClear()
-  await user.click(toggle)
-  expect(onToggle).not.toHaveBeenCalled()
-})
-
-test('a server without a saved connection offers a switch but no authorization deletion', () => {
-  render(
-    <MCPConnectionControls
-      server={{
-        id: 'new',
-        name: 'New',
-        type: 'streamable-http',
-        gateway_url: 'https://gateway.example/mcp/new',
-        enabled: true,
-        status: 'disconnected',
-        has_connection: false,
-      }}
-      pending={false}
-      onToggle={vi.fn()}
-    />
-  )
-  expect(screen.getByRole('switch', { name: 'Connect: New' })).not.toBeChecked()
-  expect(
-    screen.queryByRole('button', { name: 'Delete authorization' })
-  ).not.toBeInTheDocument()
 })
 
 test('changing the upstream URL clears old credentials from the form, preview and submission', async () => {
@@ -390,6 +323,15 @@ test('personal cards expose edit and removal while market cards offer membership
     'bg-muted-foreground'
   )
   expect(screen.queryByText('Not authorized')).not.toBeInTheDocument()
+  const toggle = screen.getByRole('switch', { name: 'Connect: Tools' })
+  expect(toggle).not.toBeChecked()
+  toggle.focus()
+  await user.keyboard(' ')
+  expect(props.onToggle).toHaveBeenCalledWith(true)
+  rerender(<ServerCard {...props} pending />)
+  await user.click(toggle)
+  expect(props.onToggle).toHaveBeenCalledTimes(1)
+  rerender(<ServerCard {...props} />)
   const edit = screen.getByRole('button', { name: 'Edit Tools' })
   edit.focus()
   await user.keyboard('{Enter}')

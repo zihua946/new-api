@@ -139,7 +139,7 @@ func AccessTokenCatalog(userID, role int) []AccessTokenCatalogGroup {
 	}
 	if role >= common.RoleAdminUser {
 		for _, definition := range authz.Catalog() {
-			// MCP administration and consent require an interactive session.
+			// MCP configuration and authorization require an interactive session.
 			if definition.Resource == "mcp" {
 				continue
 			}

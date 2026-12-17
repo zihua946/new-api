@@ -21,10 +21,10 @@ import { useTranslation } from 'react-i18next'
 
 import { dotColorMap, StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
+import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
 
 import type { MCPServer } from './api'
-import { MCPConnectionControls } from './connection-controls'
 import { useConnectionStatus } from './use-connection-status'
 
 interface ServerCardProps {
@@ -125,11 +125,7 @@ export function ServerCard(props: ServerCardProps) {
             >
               <Trash2 aria-hidden='true' />
             </Button>
-            <MCPConnectionControls
-              server={props.server}
-              pending={props.pending}
-              onToggle={props.onToggle}
-            >
+            <div className='flex flex-wrap items-center justify-end gap-3'>
               {personal && (
                 <Button
                   size='icon'
@@ -142,7 +138,14 @@ export function ServerCard(props: ServerCardProps) {
                   <Pencil aria-hidden='true' />
                 </Button>
               )}
-            </MCPConnectionControls>
+              <Switch
+                aria-label={`${t('Connect')}: ${props.server.name}`}
+                checked={props.server.status === 'connected'}
+                disabled={props.pending || !props.server.enabled}
+                className='data-checked:bg-success'
+                onCheckedChange={(checked) => props.onToggle(checked)}
+              />
+            </div>
           </>
         )}
       </div>

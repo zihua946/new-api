@@ -474,16 +474,16 @@ function MarketplaceCatalog({ embedded = false }: { embedded?: boolean }) {
 function useAuthorizationWindow(userID?: number) {
   const { t } = useTranslation()
   const cache = useQueryClient()
-  const [url, blocked] = useState('')
+  const [url, setBlockedURL] = useState('')
   const [pending, setPending] = useState(false)
   const cleanup = useRef<() => void>(() => {})
   useEffect(() => () => cleanup.current(), [])
   function start(target: string, popup: Window | null) {
     if (!popup || popup.closed) {
-      blocked(target)
+      setBlockedURL(target)
       return
     }
-    blocked('')
+    setBlockedURL('')
     cleanup.current()
     const name = crypto.randomUUID()
     popup.sessionStorage.setItem('mcp:popup', name)

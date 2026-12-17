@@ -149,7 +149,7 @@ Redis 限流使用原子 Lua 固定窗口，替代旧的近似滑动窗口 List 
 - 每个用户最多 20 个令牌，存放在 `user_access_tokens` 表。创建时必须选择 scope 和过期时间：默认 30 天，最短 1 小时，也允许永不过期（界面会提示风险）。过期令牌立即失效，超过保留期后由 master 节点清理。
 - scope 形如 `resource:action`。个人权限（资料、API 令牌、用量、钱包、账户安全）和部分后台权限由令牌目录定义；受 Casbin 保护的后台权限直接复用管理员权限矩阵的 resource 与 action。只能授予自己当前拥有的权限，并且每个请求都会重新读取角色和权限：撤回某项管理员权限后，携带该 scope 的令牌立即失去对应能力。
 - 每条面板路由都必须声明所需 scope。未声明的路由一律拒绝（403 `ACCESS_TOKEN_ROUTE_UNDECLARED`），scope 不足返回 403 `ACCESS_TOKEN_SCOPE_DENIED`，令牌过期返回 401 `ACCESS_TOKEN_EXPIRED`。
-- 只有 Root 可以签发带 `model_credentials:write` 的专用 PAT，且不能与其他 scope 合并。此 PAT 仅用于[获取用户模型密钥](billing-units-api.md#可信平台身份接口)和[发起 MCP 授权](../service/mcp/INTEGRATION.md#授权和回跳)。查询市场等个人管理请求使用绑定的用户模型密钥。
+- 只有 Root 可以签发带 `model_credentials:write` 的专用 PAT，且不能与其他 scope 合并。此 PAT 仅用于[获取用户模型密钥](billing-units-api.md#可信平台身份接口)。用户通过 new-api 面板会话管理 [MCP 授权](../service/mcp/INTEGRATION.md)。
 - PAT 不能创建、改名或撤销 PAT，也不能管理登录会话；这些接口只接受浏览器登录会话。
 - PAT 可以完成二次验证，Proof 绑定到该令牌，并且令牌必须持有该操作对应的 scope：`channel.key.read` 需要 `channel:secret_view`，`admin.user.*` 需要 `user:write`，本人的密码、2FA、Passkey、账号绑定和注销需要 `account_security:write`。PAT 不能使用 OAuth 验证方式。
 - 通过 PAT 完成的安全变更（如修改密码、2FA、Passkey）会让该用户的所有浏览器登录会话下线，令牌本身保持可用。
@@ -196,6 +196,6 @@ Proof 同时绑定用户、登录会话、用户鉴权版本、会话版本和 s
 - 用户级模型成功请求限流的 UTC 时间戳在滚动升级期间存在一个窗口的混合格式过渡，期间可能临时误放行或误拒绝。
 - 自建客户端应按新的 AuthBundle、`flow_token` 和 Security Proof 契约升级；PAT 客户端可直接移除 `New-Api-User`。
 - 旧版 PAT 保留在 `users.access_token` 中。常规接口的过渡期为新版首次启动后 30 天，之后返回 401 `ACCESS_TOKEN_LEGACY_RETIRED`。停用日期记录在 `options` 表的 `LegacyAccessTokenRetireAt`，由服务端写入，不能通过设置接口修改。过渡期内不能再生成旧版令牌，但可以撤销。
-- `POST /api/integrations/model-credentials` 和 `POST /api/integrations/mcp/connections/:id/authorize` 对旧版 Root 令牌有单独的规则。即使在过渡期内，令牌的 SHA-256 十六进制指纹也必须匹配 `MODEL_CREDENTIALS_LEGACY_TOKEN_SHA256`。过渡期结束后，只要指纹仍匹配、原令牌未被替换或撤销且账号仍为启用的 Root，这两个接口仍可使用该令牌。移除指纹会同时关闭两处兼容。
+- `POST /api/integrations/model-credentials` 对旧版 Root 令牌有单独的规则。即使在过渡期内，令牌的 SHA-256 十六进制指纹也必须匹配 `MODEL_CREDENTIALS_LEGACY_TOKEN_SHA256`。过渡期结束后，只要指纹仍匹配、原令牌未被替换或撤销且账号仍为启用的 Root，取钥接口仍可使用该令牌。移除指纹会关闭兼容。
 - 删除了 `/api/user/token*` 接口，改为 `/api/user/access_tokens`。
 - 降级到旧版本后，新令牌不可用；未撤销的旧版令牌会重新可用，因为旧版本不认停用日期。

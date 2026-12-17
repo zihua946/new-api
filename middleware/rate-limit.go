@@ -215,7 +215,7 @@ func MCPToolRateLimit() gin.HandlerFunc {
 	return userRateLimitFactory(max(1, common.GetEnvOrDefault("MCP_TOOL_RATE_LIMIT", 300)), 60, "MCP-TOOL")
 }
 
-// Both management APIs share the same read and write budgets per connection owner.
+// Dashboard and integration requests share budgets per connection owner.
 func MCPManagementRateLimit() gin.HandlerFunc {
 	read := userRateLimitFactory(max(1, common.GetEnvOrDefault("MCP_READ_RATE_LIMIT", 300)), 60, "MCP-READ")
 	write := userRateLimitFactory(60, 60, "MCP")
