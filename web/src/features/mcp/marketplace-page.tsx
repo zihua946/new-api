@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useSearch } from '@tanstack/react-router'
 import { RefreshCw, Search } from 'lucide-react'
-import { Suspense, useEffect, useRef, useState } from 'react'
+import { Suspense, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -193,7 +193,6 @@ function MarketplaceCatalog({ embedded = false }: { embedded?: boolean }) {
   const personal = servers.filter((server) => server.source === 'personal')
   const market = servers.filter((server) => server.source !== 'personal')
   const detailServer = servers.find((server) => server.id === details)
-  const checkPath = `/api/mcp/connections/${details}/check`
   const renderServer = (server: MCPServer) => (
     <ServerCard
       key={server.id}
@@ -221,11 +220,7 @@ function MarketplaceCatalog({ embedded = false }: { embedded?: boolean }) {
       }}
       onRemove={() => setConfirming({ server, action: 'remove' })}
       onEdit={() => setEditing(server.id)}
-      onDetails={() => {
-        // A previous check may have finished while the dialog was closed.
-        if (!pending) mutation.reset()
-        setDetails(server.id)
-      }}
+      onDetails={() => setDetails(server.id)}
     />
   )
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
@@ -409,12 +404,6 @@ function MarketplaceCatalog({ embedded = false }: { embedded?: boolean }) {
                     })
                 : undefined
             }
-            checkStatus={
-              mutation.variables?.path === checkPath
-                ? mutation.status
-                : undefined
-            }
-            onCheck={() => mutation.mutate({ method: 'POST', path: checkPath })}
             onClose={() => setDetails(null)}
           />
         )}
@@ -469,46 +458,37 @@ function MarketplaceCatalog({ embedded = false }: { embedded?: boolean }) {
   )
 }
 
-// The callback is already processed by the gateway. Only signal completion
-// across same-origin windows, then read the authoritative connection state.
+// The callback is already processed by the gateway. When the window closes,
+// read the authoritative connection state without passing credentials between windows.
 function useAuthorizationWindow(userID?: number) {
   const { t } = useTranslation()
   const cache = useQueryClient()
   const [url, setBlockedURL] = useState('')
-  const [pending, setPending] = useState(false)
-  const cleanup = useRef<() => void>(() => {})
-  useEffect(() => () => cleanup.current(), [])
+  const [active, setActive] = useState<Window | null>(null)
+  useEffect(() => {
+    if (!active) return
+    function finish() {
+      setActive(null)
+      void cache.invalidateQueries({ queryKey: ['mcp', 'catalog', userID] })
+    }
+    const stop = watchOAuthPopupClosed(active, finish)
+    const timeout = window.setTimeout(finish, 600000)
+    return () => {
+      stop()
+      window.clearTimeout(timeout)
+      if (!active.closed) active.close()
+    }
+  }, [active, cache, userID])
   function start(target: string, popup: Window | null) {
     if (!popup || popup.closed) {
       setBlockedURL(target)
       return
     }
     setBlockedURL('')
-    cleanup.current()
-    const name = crypto.randomUUID()
-    popup.sessionStorage.setItem('mcp:popup', name)
-    const channel =
-      typeof BroadcastChannel !== 'undefined'
-        ? new BroadcastChannel(`mcp:${name}`)
-        : null
-    const stop = watchOAuthPopupClosed(popup, finish)
-    const timeout = window.setTimeout(finish, 600000)
-    function finish() {
-      cleanup.current()
-      setPending(false)
-      void cache.invalidateQueries({ queryKey: ['mcp', 'catalog', userID] })
-    }
-    cleanup.current = () => {
-      cleanup.current = () => {}
-      stop()
-      window.clearTimeout(timeout)
-      channel?.close()
-      if (!popup.closed) popup.close()
-    }
-    channel?.addEventListener('message', finish)
-    setPending(true)
+    popup.sessionStorage.setItem('mcp:popup', '1')
     popup.opener = null
     popup.location.replace(target)
+    setActive(popup)
   }
   const fallback = url ? (
     <ErrorState
@@ -520,5 +500,5 @@ function useAuthorizationWindow(userID?: number) {
       }
     />
   ) : null
-  return { pending, start, fallback }
+  return { pending: Boolean(active), start, fallback }
 }

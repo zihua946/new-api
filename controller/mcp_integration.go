@@ -64,7 +64,7 @@ func MCPVerifyEmbed(c *gin.Context) {
 		c.AbortWithStatus(400)
 		return
 	}
-	proof, err := input.Verify(identity)
+	proof, err := input.Verify(identity, c.GetHeader("X-MCP-Embed"))
 	if err != nil {
 		mcpError(c, err)
 		return

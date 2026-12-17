@@ -28,6 +28,20 @@ import { importServerNames, parseHeaders } from '../schema'
 import { ServerCard } from '../server-card'
 import { EditServerDialog, ImportDialog, ServerDialog } from '../server-dialog'
 
+const savedServer = {
+  id: 'personal',
+  name: 'Tools',
+  type: 'streamable-http',
+  enabled: true,
+  status: 'connected' as const,
+  source: 'personal' as const,
+  url: 'https://example.com/mcp',
+  timeout: 60,
+  revision: 'latest',
+  gateway_url: 'https://gateway.example/mcp/personal',
+  headers: { Authorization: 'Bearer upstream-secret' },
+}
+
 test('creating a server rejects missing fields and submits the entered remote configuration', async () => {
   const user = userEvent.setup()
   const onSave = vi.fn().mockResolvedValue(undefined)
@@ -85,17 +99,10 @@ test.each([false, true])(
       onClose: vi.fn(),
       onSave,
       server: {
-        id: 'server',
+        ...savedServer,
         name: 'Credit',
-        url: 'https://example.com/mcp',
-        type: 'streamable-http',
         auth_mode: 'oauth',
-        timeout: 60,
-        enabled: true,
-        status: 'disconnected' as const,
         revision: 'revision',
-        gateway_url: 'https://gateway.example/mcp/server',
-        headers: { Authorization: 'Bearer upstream-secret' },
       },
     }
     const { rerender } = render(<ServerDialog {...props} />)
@@ -179,16 +186,9 @@ test('changing the upstream URL clears old credentials from the form, preview an
       onClose={vi.fn()}
       onSave={onSave}
       server={{
-        id: 'personal',
+        ...savedServer,
         name: 'My tools',
-        source: 'personal',
-        url: 'https://example.com/mcp',
-        type: 'streamable-http',
         timeout: 120,
-        revision: 'latest',
-        enabled: true,
-        status: 'connected',
-        gateway_url: '/mcp/personal',
         headers: { Authorization: 'Bearer old-secret' },
       }}
     />
@@ -235,18 +235,7 @@ test('deleting the saved header submits an empty object and newly added rows rej
       pending={false}
       onClose={vi.fn()}
       onSave={onSave}
-      server={{
-        id: 'personal',
-        name: 'Tools',
-        url: 'https://example.com/mcp',
-        type: 'streamable-http',
-        timeout: 60,
-        revision: 'latest',
-        enabled: true,
-        status: 'connected',
-        gateway_url: '/mcp/personal',
-        headers: { Authorization: 'Bearer remove-me' },
-      }}
+      server={savedServer}
     />
   )
   await user.click(screen.getByRole('button', { name: 'Delete' }))
@@ -365,15 +354,10 @@ test('editing waits for fresh backend configuration before showing a cached serv
     defaultOptions: { queries: { retry: false } },
   })
   const previous = {
-    id: 'personal',
+    ...savedServer,
     name: 'Cached',
-    url: 'https://example.com/old',
-    timeout: 60,
     revision: 'old',
-    enabled: true,
-    status: 'connected',
-    type: 'streamable-http',
-    gateway_url: '/mcp/personal',
+    url: 'https://example.com/old',
   }
   client.setQueryData(
     ['mcp', 'details', undefined, undefined, 'personal'],
@@ -430,16 +414,9 @@ test('read-only details allow copying the gateway URL and omit connection action
   render(
     <ConnectionDetails
       server={{
-        id: 'personal',
-        name: 'Tools',
-        type: 'streamable-http',
-        enabled: true,
-        status: 'connected',
+        ...savedServer,
         authorization_status: 'authorized',
         has_connection: true,
-        url: 'https://upstream.example/mcp',
-        gateway_url: 'https://gateway.example/mcp/personal',
-        headers: { Authorization: 'Bearer upstream-secret' },
       }}
       onClose={vi.fn()}
     />
@@ -447,9 +424,6 @@ test('read-only details allow copying the gateway URL and omit connection action
   expect(screen.queryByText('Copy configuration')).not.toBeInTheDocument()
   expect(
     screen.queryByRole('button', { name: 'Delete authorization' })
-  ).not.toBeInTheDocument()
-  expect(
-    screen.queryByRole('button', { name: 'Check connection' })
   ).not.toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Copy gateway URL' }))
   await waitFor(() =>
@@ -467,17 +441,7 @@ test.each([
   ['unavailable', 'Service unavailable'],
 ] as const)('connection details for %s show %s', (status, expected) => {
   render(
-    <ConnectionDetails
-      server={{
-        id: 'server',
-        name: 'Tools',
-        type: 'streamable-http',
-        enabled: true,
-        status,
-        gateway_url: 'https://gateway.example/mcp/server',
-      }}
-      onClose={vi.fn()}
-    />
+    <ConnectionDetails server={{ ...savedServer, status }} onClose={vi.fn()} />
   )
   expect(
     screen.getByRole('definition', { name: 'Connection status' })
@@ -491,17 +455,7 @@ test.each(['success', 'failure'] as const)(
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     })
-    const server = {
-      id: 'personal',
-      name: 'Original',
-      url: 'https://example.com/mcp',
-      timeout: 60,
-      revision: 'original',
-      enabled: true,
-      status: 'connected',
-      type: 'streamable-http',
-      gateway_url: '/mcp/personal',
-    }
+    const server = { ...savedServer, name: 'Original', revision: 'original' }
     const get = vi
       .spyOn(api, 'get')
       .mockResolvedValue({ data: { success: true, data: server } })

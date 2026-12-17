@@ -23,7 +23,6 @@ export const STATIC_I18N_KEYS = [
   'Header names must be unique and cannot be empty when a value is entered.',
   'Invalid MCP protocol response.',
   'Invalid MCP headers.',
-  'MCP connection check failed.',
   'MCP description must not exceed 500 characters.',
   'Unsupported MCP protocol version.',
 

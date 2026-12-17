@@ -1,18 +1,16 @@
 # known-engine 接入 new-api MCP 网关
 
-用户在 new-api 的 `/mcp-marketplace` 添加市场服务、创建个人服务、管理授权和启停连接。独立页面和嵌入页面共用这套路由与管理接口。known-engine 的 `master@3d0f464` 已能获取模型密钥，仍需接入下述宿主握手和任务工具调用。
+用户在 new-api 的 `/mcp-marketplace` 管理市场服务、个人服务和 OAuth 授权。known-engine 后端沿用[模型取钥接口](../../docs/billing-units-api.md#可信平台身份接口)，前端只接收一次性嵌入票据。下述宿主握手和工具调用仍待 known-engine 接入。
 
-## 配置
+## 部署
 
-- 设置 `MCP_ENABLED=true`，令 `MCP_PUBLIC_BASE_URL` 和系统的 `ServerAddress` 指向同一个公开 HTTPS 源。各实例共用稳定的 `SESSION_SECRET` 和 `MCP_ENCRYPTION_KEY`。后者为 32 字节随机密钥的标准 Base64 编码，升级时保留原值。
-- 嵌入默认关闭。将 `MCP_EMBED_ALLOWED_ORIGINS` 设为受信任的完整 HTTPS 源，多个源用逗号分隔。代理须保留 `frame-ancestors`，检查是否另有阻止嵌入的 CSP 或 X-Frame-Options。只允许受控的直接父窗口。
-- 使用同站点的独立 HTTPS 子域，new-api 设置安全会话 Cookie，`SESSION_COOKIE_TRUSTED_URL` 包含 new-api 自身源。无需共享父域 Cookie 或设置工具网关跨域选项 `MCP_ALLOWED_ORIGINS`。
-- 两个系统使用相同的 Casdoor issuer 和用户 `sub`。new-api 启用自定义提供方 `casdoor`，`user_id_field=sub`，`well_known={issuer}/.well-known/openid-configuration`，`access_policy` 为空。登记精确回调 `{new-api}/oauth/casdoor`，核实应用支持授权码及 PKCE S256。
-- 自定义服务受出站地址限制。只为受信任的内网服务设置 `MCP_ALLOWED_PRIVATE_HOSTS`。HTTP 仅用于隔离开发环境。
+- 按 [.env.example](../../.env.example) 启用 MCP，公开 HTTPS 源与 `ServerAddress` 一致，各实例共用稳定的 `SESSION_SECRET` 和 `MCP_ENCRYPTION_KEY`。
+- `MCP_EMBED_ALLOWED_ORIGINS` 仅列出受信任的直接父窗口 HTTPS 源。代理保留 `frame-ancestors`，避免额外的 CSP 或 X-Frame-Options 阻止嵌入。两个系统使用同站点的独立子域，`SESSION_COOKIE_TRUSTED_URL` 包含 new-api 自身源，无需共享父域 Cookie。
+- 两端使用相同的 Casdoor issuer 和 `sub`。new-api 启用自定义提供方 `casdoor`，`user_id_field=sub`，`well_known={issuer}/.well-known/openid-configuration`，`access_policy` 为空。登记精确回调 `{new-api}/oauth/casdoor`，启用授权码和 PKCE S256。
 
-## 后端取钥和调用
+## 后端调用
 
-复用[现有模型取钥接口](../../docs/billing-units-api.md#可信平台身份接口)。Root 服务凭据只用于取钥。下列请求都使用当前用户的 `Authorization: Bearer <data.key>`，保留返回的 `sk-` 前缀。禁止将服务凭据、模型密钥或上游令牌发送给宿主前端。
+以下请求使用用户的 `Authorization: Bearer <data.key>`。保留 `sk-` 前缀。模型密钥、Root 服务凭据和上游令牌均留在后端。
 
 | 后端请求 | 用途 |
 | --- | --- |
@@ -35,8 +33,8 @@
 ```
 
 3. 宿主将 `{type:"mcp.ticket",nonce,ticket:data.ticket}` 定向发回该 iframe。票据有效 90 秒，只能消费一次。iframe 优先使用 new-api 会话。缺少会话时尝试一次标准授权码登录。自动登录取决于 Casdoor 中该 client_id 的应用配置和 SSO 会话，仍须通过账号和登录安全检查。失败时由用户在独立窗口登录并重新加载。
-4. iframe 用本人会话调用 `POST /api/mcp/embed/verify`。核验通过后才挂载市场，并在请求中带上仅存于内存的 `X-MCP-Embed`。验证结果绑定当前会话，有效期 10 分钟，到期重新握手。重新握手不需要再次授权上游。
-5. 宿主退出、换号或过期时发送 `{type:"mcp.logout",nonce}` 并销毁对应 iframe。iframe 清除缓存并请求撤销验证结果。窗口关闭时的撤销请求可能无法送达。正式接入时须验证换号、待处理回调和宿主会话过期，若要求立即跨系统撤销，还需宿主后端联动。
+4. iframe 用本人会话调用 `POST /api/mcp/embed/verify`，核验通过才显示市场。后续请求携带仅存于内存的 `X-MCP-Embed`，有效期 10 分钟。到期前 1 分钟 iframe 重新发送带新随机数的 `mcp.ready`，宿主须重新核验登录并签发新票据。身份、来源和会话一致才可原地续期。续期失败或超时会关闭市场。
+5. 宿主退出、换号或过期时发送 `{type:"mcp.logout",nonce}` 并销毁 iframe。iframe 清除缓存并尝试撤销验证结果。关闭窗口时请求可能无法送达，立即跨系统撤销需要宿主后端联动。
 
 ## 授权与错误处理
 

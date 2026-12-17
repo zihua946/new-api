@@ -6,6 +6,7 @@ import (
 
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service/authz"
 	mcpsvc "github.com/QuantumNous/new-api/service/mcp"
 	"github.com/gin-contrib/cors"
@@ -25,7 +26,7 @@ func SetMCPRouter(engine *gin.Engine) {
 	api.GET("/oauth/callback/:id", middleware.CriticalRateLimit(), controller.MCPOAuthCallback)
 	api.GET("/oauth/client/:id", controller.MCPClientMetadata)
 	session := api.Group("", middleware.UserAuth(), func(c *gin.Context) {
-		identity, ok := middleware.GetSessionAuthIdentity(c)
+		_, ok := middleware.GetSessionAuthIdentity(c)
 		if !ok {
 			c.AbortWithStatus(http.StatusForbidden)
 			return
@@ -35,7 +36,7 @@ func SetMCPRouter(engine *gin.Engine) {
 			return
 		}
 		if values := c.Request.Header.Values("X-MCP-Embed"); len(values) > 0 {
-			if len(values) != 1 || len(values[0]) != 43 || strings.HasPrefix(c.FullPath(), "/api/mcp/servers") || mcpsvc.CheckEmbed(values[0], identity, false) != nil {
+			if len(values) != 1 || len(values[0]) != 43 || strings.HasPrefix(c.FullPath(), "/api/mcp/servers") {
 				c.AbortWithStatus(http.StatusForbidden)
 				return
 			}
@@ -47,11 +48,20 @@ func SetMCPRouter(engine *gin.Engine) {
 	session.POST("/embed/verify", controller.MCPVerifyEmbed)
 	session.DELETE("/embed", func(c *gin.Context) {
 		identity, _ := middleware.GetSessionAuthIdentity(c)
-		if mcpsvc.CheckEmbed(c.GetHeader("X-MCP-Embed"), identity, true) != nil {
+		if _, err := model.ConsumeAuthFlow(c.GetHeader("X-MCP-Embed"), model.MCPEmbedMatch(identity)); err != nil {
 			c.AbortWithStatus(403)
 			return
 		}
 		c.Status(204)
+	})
+	// Verification and revocation above validate the proof themselves.
+	session.Use(func(c *gin.Context) {
+		if proof := c.GetHeader("X-MCP-Embed"); proof != "" {
+			identity, _ := middleware.GetSessionAuthIdentity(c)
+			if mcpsvc.CheckEmbed(proof, identity) != nil {
+				c.AbortWithStatus(http.StatusForbidden)
+			}
+		}
 	})
 	session.GET("/marketplace", controller.MCPList)
 	session.GET("/connections", controller.MCPList)
@@ -62,7 +72,6 @@ func SetMCPRouter(engine *gin.Engine) {
 	session.POST("/personal/import", controller.MCPWriteServer)
 	session.PUT("/personal/:id", controller.MCPWriteServer)
 	session.DELETE("/personal/:id", controller.MCPWriteServer)
-	session.POST("/connections/:id/check", controller.MCPCheck)
 	session.POST("/connections/:id", controller.MCPConnect)
 	session.PUT("/connections/:id", controller.MCPConnect)
 	session.DELETE("/connections/:id", controller.MCPConnect)

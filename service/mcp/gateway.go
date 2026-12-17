@@ -300,8 +300,6 @@ func (call *gatewayCall) serve(c *gin.Context, limit gin.HandlerFunc, streams *s
 	proxy.ServeHTTP(c.Writer, c.Request.WithContext(ctx))
 }
 
-// The gateway requires the entire public path. A dashboard check addresses
-// the server by ID and reports a connection state conflict instead of a 403.
 func activeConnection(ctx context.Context, userID int, serverID, gatewayPath string, previous *model.MCPUserConnection) (*model.MCPServer, *model.MCPUserConnection, error) {
 	server, row, err := model.GetMCPGatewayConnection(ctx, userID, serverID)
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -313,21 +311,17 @@ func activeConnection(ctx context.Context, userID int, serverID, gatewayPath str
 		}
 		return nil, nil, fail(http.StatusNotFound, "MCP server is unavailable.")
 	}
-	denied := http.StatusForbidden
-	if gatewayPath == "" && previous == nil {
-		denied = http.StatusConflict
-	}
 	// The token path decrypts live grants once and handles expiry and refresh.
 	if !row.Enabled || row.ServerRevision != server.Revision || row.GrantCipher == "" || row.AuthStatus == "reauthorize" {
 		switch connectionAuthorization(server, row) {
 		case "authorized", "not_required":
 			if !row.Enabled {
-				return nil, nil, fail(denied, "MCP connection is paused.")
+				return nil, nil, fail(http.StatusForbidden, "MCP connection is paused.")
 			}
 		case "reauthorize":
-			return nil, nil, fail(denied, "Authorize this MCP server again.")
+			return nil, nil, fail(http.StatusForbidden, "Authorize this MCP server again.")
 		default:
-			return nil, nil, fail(denied, "Authorize this MCP server in the marketplace first.")
+			return nil, nil, fail(http.StatusForbidden, "Authorize this MCP server in the marketplace first.")
 		}
 	}
 	if previous != nil && (row.ID != previous.ID || row.Revision != previous.Revision || server.Revision != previous.ServerRevision) {

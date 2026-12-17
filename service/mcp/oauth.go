@@ -138,7 +138,7 @@ func validateConnectionOwner(identity model.AuthSessionIdentity, proof string) e
 		return err
 	}
 	if proof != "" {
-		return CheckEmbed(proof, identity, false)
+		return CheckEmbed(proof, identity)
 	}
 	return nil
 }
@@ -214,13 +214,11 @@ func StartDashboardConnection(ctx context.Context, serverID string, identity mod
 		}
 	}
 	var meta *discovery
-	var probe protocolProbe
 	probeCtx, cancel := context.WithTimeout(ctx, time.Duration(server.Timeout)*time.Second)
 	defer cancel()
 	oauthRequired := server.AuthMode == "oauth"
 	if server.AuthMode == "auto" || oauthRequired {
-		defer probe.close(ctx)
-		headers, probeErr := probe.negotiate(probeCtx, server, "")
+		headers, probeErr := negotiate(probeCtx, server)
 		// Only ordinary HTTP denials or an explicitly required OAuth flow
 		// warrant metadata discovery. Preserve protocol and transport errors.
 		var failure *Failure
@@ -337,7 +335,7 @@ func CompleteConnection(ctx context.Context, serverID, state, cookie, code, issu
 	}
 	result.Popup = flow.Embed != ""
 	if flow.Embed != "" {
-		if err = CheckEmbed(flow.Embed, flow.Authorization, false); err != nil {
+		if err = CheckEmbed(flow.Embed, flow.Authorization); err != nil {
 			return result, err
 		}
 	}

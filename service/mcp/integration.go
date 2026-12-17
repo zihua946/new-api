@@ -97,44 +97,60 @@ func (identity IntegrationIdentity) IssueTicket(req EmbedRequest, providerID int
 	return token, err
 }
 
-func (req EmbedRequest) Lookup() (*EmbedIdentity, error) {
-	flow, err := model.GetAuthFlow(req.Ticket, model.AuthFlowMatch{Purpose: embedTicket})
+func readEmbed(token string, match model.AuthFlowMatch) (*EmbedIdentity, error) {
+	flow, err := model.GetAuthFlow(token, match)
 	var entry EmbedIdentity
-	if err != nil || open(flow.Payload, embedTicket, &entry) != nil || req.Nonce != entry.Nonce || req.Origin != entry.Origin || !slices.Contains(EmbedOrigins(), entry.Origin) {
+	if err != nil || open(flow.Payload, embedTicket, &entry) != nil || !slices.Contains(EmbedOrigins(), entry.Origin) {
+		return nil, fail(403, "API key access is denied.")
+	}
+	return &entry, nil
+}
+
+func (req EmbedRequest) Lookup() (*EmbedIdentity, error) {
+	entry, err := readEmbed(req.Ticket, model.AuthFlowMatch{Purpose: embedTicket})
+	if err != nil || req.Nonce != entry.Nonce || req.Origin != entry.Origin {
 		return nil, fail(403, "API key access is denied.")
 	}
 	_, err = entry.Identity.ValidatedUser()
-	return &entry, err
+	return entry, err
 }
 
-func (req EmbedRequest) Verify(session model.AuthSessionIdentity) (string, error) {
+func (req EmbedRequest) Verify(session model.AuthSessionIdentity, proof string) (string, error) {
 	entry, err := req.Lookup()
 	if err != nil {
 		return "", err
 	}
+	denied := fail(403, "API key access is denied.")
 	if entry.Identity.UserID != session.UserID || entry.Identity.AuthVersion != session.UserAuthVersion {
-		return "", fail(403, "API key access is denied.")
+		return "", denied
+	}
+	if proof != "" {
+		current, err := readEmbed(proof, model.MCPEmbedMatch(session))
+		if err != nil || current.Identity != entry.Identity || current.Origin != entry.Origin {
+			return "", denied
+		}
 	}
 	flow, err := model.ConsumeAuthFlow(req.Ticket, model.AuthFlowMatch{Purpose: embedTicket, UserId: session.UserID})
 	if err != nil {
-		return "", fail(403, "API key access is denied.")
+		return "", denied
 	}
-	proof, _, err := model.CreateAuthFlow(model.AuthFlowCreate{Purpose: model.MCPEmbedSession, UserId: session.UserID, SessionId: session.SessionID,
-		Payload: flow.Payload, ExpiresAt: time.Now().Add(EmbedLifetime)})
+	expiry := time.Now().Add(EmbedLifetime)
+	if proof != "" {
+		// The pending OAuth callback is bound to the original proof.
+		if err = model.RenewMCPEmbed(proof, session, expiry); err != nil {
+			return "", denied
+		}
+		return proof, nil
+	}
+	proof, _, err = model.CreateAuthFlow(model.AuthFlowCreate{Purpose: model.MCPEmbedSession, UserId: session.UserID, SessionId: session.SessionID,
+		Payload: flow.Payload, ExpiresAt: expiry})
 	return proof, err
 }
 
 // A proof only narrows an existing login. Never accept it instead of the session.
-func CheckEmbed(proof string, session model.AuthSessionIdentity, revoke bool) error {
-	match := model.AuthFlowMatch{Purpose: model.MCPEmbedSession, UserId: session.UserID, SessionId: session.SessionID}
-	if revoke {
-		_, err := model.ConsumeAuthFlow(proof, match)
-		return err
-	}
-	flow, err := model.GetAuthFlow(proof, match)
-	var entry EmbedIdentity
-	if err != nil || open(flow.Payload, embedTicket, &entry) != nil || !slices.Contains(EmbedOrigins(), entry.Origin) ||
-		entry.Identity.UserID != session.UserID || entry.Identity.AuthVersion != session.UserAuthVersion {
+func CheckEmbed(proof string, session model.AuthSessionIdentity) error {
+	entry, err := readEmbed(proof, model.MCPEmbedMatch(session))
+	if err != nil || entry.Identity.UserID != session.UserID || entry.Identity.AuthVersion != session.UserAuthVersion {
 		return fail(403, "API key access is denied.")
 	}
 	_, err = entry.Identity.ValidatedUser()

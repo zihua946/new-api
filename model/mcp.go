@@ -276,6 +276,23 @@ func UpdateMCPConnection(row *MCPUserConnection, updates map[string]any) error {
 	return updateMCPConnection(DB, row, updates)
 }
 
+func MCPEmbedMatch(session AuthSessionIdentity) AuthFlowMatch {
+	return AuthFlowMatch{Purpose: MCPEmbedSession, UserId: session.UserID, SessionId: session.SessionID}
+}
+
+// A concurrent logout or expiry always wins over renewal.
+func RenewMCPEmbed(proof string, session AuthSessionIdentity, expiry time.Time) error {
+	result := applyAuthFlowMatch(DB.Model(&AuthFlow{}), proof, MCPEmbedMatch(session)).
+		Where("consumed_at IS NULL AND expires_at > ?", time.Now()).Update("expires_at", expiry)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrAuthFlowInvalid
+	}
+	return nil
+}
+
 // Serialize callback completion with host logout and dashboard revocation.
 // Only the final write is transactional, never the OAuth exchange.
 func SaveMCPGrant(row *MCPUserConnection, session AuthSessionIdentity, proof, ciphertext string) error {

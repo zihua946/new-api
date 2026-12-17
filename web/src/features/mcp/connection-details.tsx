@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { RefreshCw } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
@@ -30,14 +29,11 @@ import { useConnectionStatus } from './use-connection-status'
 export function ConnectionDetails(props: {
   server: MCPServer
   onClose: () => void
-  onCheck?: () => void
   onDeleteAuthorization?: () => void
   pending?: boolean
-  checkStatus?: 'idle' | 'pending' | 'success' | 'error'
 }) {
   const { t } = useTranslation()
   const status = useConnectionStatus(props.server)
-  const checking = props.checkStatus === 'pending'
   return (
     <Dialog
       open
@@ -82,30 +78,6 @@ export function ConnectionDetails(props: {
                 'Delete the saved authorization, then reconnect to authorize again.'
               )}
             </p>
-          )}
-        {props.onCheck &&
-          props.server.enabled &&
-          props.server.status === 'connected' && (
-            <div className='flex flex-wrap items-center gap-2 text-sm'>
-              <Button
-                size='sm'
-                variant='outline'
-                onClick={props.onCheck}
-                disabled={props.pending}
-                aria-busy={checking}
-              >
-                <RefreshCw
-                  data-icon='inline-start'
-                  aria-hidden='true'
-                  className={checking ? 'motion-safe:animate-spin' : undefined}
-                />
-                {checking ? t('Checking connection…') : t('Check connection')}
-              </Button>
-              <span role='status'>
-                {props.checkStatus === 'success' && t('Connection successful')}
-                {props.checkStatus === 'error' && t('Check failed')}
-              </span>
-            </div>
           )}
         <div className='flex min-w-0 items-center gap-2'>
           <code className='min-w-0 flex-1 text-xs break-all'>

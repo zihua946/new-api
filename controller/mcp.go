@@ -293,20 +293,6 @@ func MCPMembership(c *gin.Context) {
 	common.ApiSuccess(c, nil)
 }
 
-func MCPCheck(c *gin.Context) {
-	identity, ok := middleware.GetSessionAuthIdentity(c)
-	if !ok {
-		c.AbortWithStatus(http.StatusUnauthorized)
-		return
-	}
-	err := mcpsvc.CheckConnection(c.Request.Context(), c.Param("id"), identity)
-	if err != nil {
-		mcpError(c, err)
-		return
-	}
-	common.ApiSuccess(c, nil)
-}
-
 func MCPClientMetadata(c *gin.Context) {
 	server, err := model.GetMCPServer(c.Param("id"))
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
