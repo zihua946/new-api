@@ -418,6 +418,7 @@ func authorizeURL(meta *discovery, client *OAuthClient, state, verifier, callbac
 	q.Set("code_challenge", verifier)
 	q.Set("code_challenge_method", "S256")
 	q.Set("resource", meta.Resource)
+	q.Del("scope")
 	if meta.Scopes != "" {
 		q.Set("scope", meta.Scopes)
 	}

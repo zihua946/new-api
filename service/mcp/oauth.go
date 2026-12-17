@@ -79,7 +79,8 @@ func (grant *OAuthGrant) state(now time.Time) oauthGrantState {
 }
 
 type oauthFlow struct {
-	Integration        *IntegrationRequest
+	Integration        *struct{} `json:",omitempty"` // Reject outstanding legacy consent callbacks.
+	Embed              string    `json:",omitempty"`
 	ConnectionRevision string
 	ServerRevision     string
 	Authorization      model.AuthSessionIdentity
@@ -132,14 +133,12 @@ func awaitingOAuthGrant(row *model.MCPUserConnection) bool {
 	return !row.Enabled && row.AuthStatus == "oauth" && row.GrantCipher == ""
 }
 
-// Discovery, registration and token exchange can outlast either the browser
-// session or the delegated application's consent.
-func validateConnectionOwner(identity model.AuthSessionIdentity, integration *IntegrationRequest) error {
+func validateConnectionOwner(identity model.AuthSessionIdentity, proof string) error {
 	if err := service.ValidateStepUpIdentity(identity); err != nil {
 		return err
 	}
-	if integration != nil {
-		return integration.validateConsent()
+	if proof != "" {
+		return CheckEmbed(proof, identity, false)
 	}
 	return nil
 }
@@ -175,25 +174,14 @@ func enableApprovedConnection(row *model.MCPUserConnection) error {
 }
 
 // StartDashboardConnection discovers the required authorization without listing tools.
-func StartDashboardConnection(ctx context.Context, serverID string, identity model.AuthSessionIdentity) (*ConnectResult, error) {
-	return startConnection(ctx, serverID, identity, nil)
-}
-
-func startConnection(ctx context.Context, serverID string, identity model.AuthSessionIdentity, integration *IntegrationRequest) (*ConnectResult, error) {
+func StartDashboardConnection(ctx context.Context, serverID string, identity model.AuthSessionIdentity, proof string) (*ConnectResult, error) {
 	if _, _, err := service.ValidateLoginSession(identity); err != nil {
 		return nil, err
 	}
 	if _, err := encryption(); err != nil {
 		return nil, err
 	}
-	var expectedRevision string
-	if integration != nil {
-		if integration.Identity.UserID != identity.UserID || integration.Revision == "" {
-			return nil, model.ErrMCPConflict
-		}
-		expectedRevision = integration.Revision
-	}
-	server, membership, err := model.EnsureMCPConnection(identity.UserID, serverID, expectedRevision)
+	server, membership, err := model.EnsureMCPConnection(identity.UserID, serverID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, fail(404, "MCP server is unavailable.")
 	}
@@ -207,7 +195,7 @@ func startConnection(ctx context.Context, serverID string, identity model.AuthSe
 	// service without a grant still needs discovery before it can be enabled.
 	auth := connectionAuthorization(server, membership)
 	if auth == "authorized" || auth == "not_required" && membership.Enabled {
-		if err = validateConnectionOwner(identity, integration); err != nil {
+		if err = validateConnectionOwner(identity, proof); err != nil {
 			return nil, err
 		}
 		return &ConnectResult{}, enableApprovedConnection(membership)
@@ -253,7 +241,7 @@ func startConnection(ctx context.Context, serverID string, identity model.AuthSe
 			return nil, err
 		}
 	}
-	if err = validateConnectionOwner(identity, integration); err != nil {
+	if err = validateConnectionOwner(identity, proof); err != nil {
 		return nil, err
 	}
 	// Registration can change the server revision. Keep the original
@@ -288,7 +276,7 @@ func startConnection(ctx context.Context, serverID string, identity model.AuthSe
 	cookie := base64.RawURLEncoding.EncodeToString(cookieBytes)
 	hash := sha256.Sum256([]byte(cookie))
 	flow := oauthFlow{
-		Integration: integration, ConnectionRevision: revision, ServerRevision: row.ServerRevision,
+		Embed: proof, ConnectionRevision: revision, ServerRevision: row.ServerRevision,
 		Authorization: identity, Client: *client, Verifier: verifier, CookieHash: base64.RawURLEncoding.EncodeToString(hash[:]),
 		Meta: callbackMetadata{
 			tokenTarget: tokenTarget{Token: meta.Token, Resource: meta.Resource},
@@ -314,8 +302,8 @@ func startConnection(ctx context.Context, serverID string, identity model.AuthSe
 // Completion carries a verified return destination only after the browser
 // binding, one-time state and originating login session have been checked.
 type Completion struct {
-	UserID      int
-	Integration *IntegrationRequest
+	UserID int
+	Popup  bool
 }
 
 func CompleteConnection(ctx context.Context, serverID, state, cookie, code, issuer, oauthError string) (Completion, error) {
@@ -344,14 +332,14 @@ func CompleteConnection(ctx context.Context, serverID, state, cookie, code, issu
 	if err != nil {
 		return result, fail(400, "MCP authorization expired or could not be verified.")
 	}
-	if req := flow.Integration; req != nil {
-		if req.ServerID != serverID || req.Identity.UserID != stored.UserId || flow.Authorization.UserID != stored.UserId {
-			return result, model.ErrAuthFlowInvalid
-		}
-		if err = req.validateConsent(); err != nil {
+	if flow.Integration != nil || stored.UserId != flow.Authorization.UserID {
+		return result, model.ErrAuthFlowInvalid
+	}
+	result.Popup = flow.Embed != ""
+	if flow.Embed != "" {
+		if err = CheckEmbed(flow.Embed, flow.Authorization, false); err != nil {
 			return result, err
 		}
-		result.Integration = req
 	}
 	if issuer != "" && issuer != flow.Meta.Issuer || flow.Meta.ResponseIssuer && issuer == "" {
 		return result, fail(400, "MCP authorization issuer did not match.")
@@ -381,7 +369,7 @@ func CompleteConnection(ctx context.Context, serverID, state, cookie, code, issu
 		}
 		return result, err
 	}
-	if err = validateConnectionOwner(flow.Authorization, result.Integration); err != nil {
+	if err = validateConnectionOwner(flow.Authorization, flow.Embed); err != nil {
 		return result, err
 	}
 	encrypted, err := seal(grant, "grant:"+current.ID)

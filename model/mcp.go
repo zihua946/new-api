@@ -2,10 +2,9 @@ package model
 
 import (
 	"context"
-	"crypto/subtle"
+
 	"errors"
-	"os"
-	"strings"
+
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -17,22 +16,6 @@ import (
 )
 
 var ErrMCPConflict = errors.New("MCP configuration changed. Reload and try again.")
-
-// MCP consent spans multiple requests. Recheck the original legacy credential
-// against both the deployment pin and the current root account without storing
-// a usable admin token in the flow.
-func MCPLegacyAdminCredentialActive(adminID int, legacyRef string) (bool, error) {
-	configured := strings.ToLower(strings.TrimSpace(os.Getenv(modelCredentialLegacyTokenEnv)))
-	if adminID <= 0 || legacyRef == "" || subtle.ConstantTimeCompare([]byte(configured), []byte(legacyRef)) != 1 {
-		return false, nil
-	}
-	var admin User
-	if err := DB.Select("id", "role", "status", "access_token").First(&admin, adminID).Error; err != nil {
-		return false, err
-	}
-	return admin.Role == common.RoleRootUser && admin.Status == common.UserStatusEnabled &&
-		subtle.ConstantTimeCompare([]byte(AccessTokenFingerprint(admin.GetAccessToken())), []byte(legacyRef)) == 1, nil
-}
 
 // MCP secrets are encrypted by the service and never serialized to management APIs.
 type MCPServer struct {
@@ -72,9 +55,6 @@ type MCPUserConnection struct {
 	GrantCipher     string    `json:"-" gorm:"type:text"`
 	ChallengeCipher string    `json:"-" gorm:"type:text"`
 	AuthStatus      string    `json:"-" gorm:"type:varchar(16)"`
-	CheckedAt       int64     `json:"-"`
-	CheckDurationMS *int64    `json:"-" gorm:"type:bigint"`
-	CheckError      string    `json:"-" gorm:"type:varchar(200)"`
 	RefreshClaim    string    `json:"-" gorm:"type:varchar(36)"`
 	RefreshUntil    int64     `json:"-" gorm:"type:bigint"`
 	CreatedAt       time.Time `json:"-"`
@@ -96,8 +76,7 @@ func GetMCPServerForUser(id string, userID int) (*MCPServer, error) {
 
 // EnsureMCPConnection adds a membership without changing an existing grant or
 // enabled state and returns the server checked under the membership lock.
-// A delegated consent must still match its server before we add a membership.
-func EnsureMCPConnection(userID int, serverID, expectedRevision string) (*MCPServer, *MCPUserConnection, error) {
+func EnsureMCPConnection(userID int, serverID string) (*MCPServer, *MCPUserConnection, error) {
 	var server MCPServer
 	var row MCPUserConnection
 	err := DB.Transaction(func(tx *gorm.DB) error {
@@ -108,9 +87,6 @@ func EnsureMCPConnection(userID int, serverID, expectedRevision string) (*MCPSer
 		}
 		if err := lockForUpdate(tx).Where("id = ? AND enabled = ? AND (owner_user_id = 0 OR owner_user_id = ?)", serverID, true, userID).First(&server).Error; err != nil {
 			return err
-		}
-		if expectedRevision != "" && server.Revision != expectedRevision {
-			return ErrMCPConflict
 		}
 		row = MCPUserConnection{ID: uuid.NewString(), UserID: userID, ServerID: serverID, ServerRevision: server.Revision, Revision: uuid.NewString()}
 		if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "user_id"}, {Name: "server_id"}}, DoNothing: true}).Create(&row).Error; err != nil {
@@ -365,7 +341,7 @@ func FinishMCPRefresh(ctx context.Context, row *MCPUserConnection, grantCipher s
 
 func DisconnectMCPConnection(userID int, serverID string) error {
 	return DB.Model(&MCPUserConnection{}).Where("user_id = ? AND server_id = ?", userID, serverID).
-		Updates(map[string]any{"enabled": false, "grant_cipher": "", "revision": uuid.NewString(), "refresh_claim": "", "refresh_until": 0, "auth_status": "", "challenge_cipher": "", "checked_at": 0, "check_duration_ms": nil, "check_error": ""}).Error
+		Updates(map[string]any{"enabled": false, "grant_cipher": "", "revision": uuid.NewString(), "refresh_claim": "", "refresh_until": 0, "auth_status": "", "challenge_cipher": ""}).Error
 }
 
 // Pausing preserves credentials but invalidates pending callbacks and MCP sessions.

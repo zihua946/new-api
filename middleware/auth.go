@@ -257,7 +257,7 @@ func lookupAccessToken(c *gin.Context, raw string) *accessTokenLookup {
 	if !strings.HasPrefix(raw, model.AccessTokenPrefix) {
 		lookup.legacy = true
 		var legacyUser *model.User
-		if acceptsPinnedModelCredential(c.Request.Method + " " + c.FullPath()) {
+		if c.Request.Method+" "+c.FullPath() == modelCredentialAccessTokenRoute {
 			legacyUser, lookup.legacyModelCredential, lookup.err = model.ValidateModelCredentialLegacyAccessToken(raw)
 		} else {
 			legacyUser, lookup.err = model.ValidateAccessToken(raw)
@@ -304,7 +304,7 @@ func enforceAccessTokenRoute(c *gin.Context, lookup *accessTokenLookup, abort bo
 	switch {
 	case declared && rule.kind == accessTokenRuleSession:
 		code, reason, message = "AUTH_SESSION_REQUIRED", "session_required", common.NewMessage(accessTokenSessionRequiredMsg)
-	case lookup.legacy && (!acceptsPinnedModelCredential(key) || lookup.legacyModelCredential):
+	case lookup.legacy && (key != modelCredentialAccessTokenRoute || lookup.legacyModelCredential):
 		if abort && lookup.legacyModelCredential {
 			setAccessTokenAuditParam(c, "legacy_model_credential", true)
 		}
@@ -313,7 +313,7 @@ func enforceAccessTokenRoute(c *gin.Context, lookup *accessTokenLookup, abort bo
 		common.SysError(common.LogText("access token route is not declared: %s", key))
 		code, reason, message = "ACCESS_TOKEN_ROUTE_UNDECLARED", "route_undeclared", common.NewMessage("Unauthorized, insufficient privileges")
 	// Dedicated provisioning tokens must also be rejected on routes that normally accept any PAT.
-	case rule.scope != service.ModelCredentialAccessTokenScope && service.AccessTokenScopeGranted(scopes, service.ModelCredentialAccessTokenScope):
+	case key != modelCredentialAccessTokenRoute && service.AccessTokenScopeGranted(scopes, service.ModelCredentialAccessTokenScope):
 		code, reason, message = "ACCESS_TOKEN_SCOPE_DENIED", "scope_denied", common.NewMessage("Unauthorized, insufficient privileges")
 	case rule.kind == accessTokenRuleAny, service.AccessTokenScopeGranted(scopes, rule.scope):
 		return true

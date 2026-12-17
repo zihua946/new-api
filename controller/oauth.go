@@ -15,21 +15,26 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/oauth"
 	"github.com/QuantumNous/new-api/service"
+	mcpsvc "github.com/QuantumNous/new-api/service/mcp"
 	"github.com/gin-gonic/gin"
+	"golang.org/x/oauth2"
 	"gorm.io/gorm"
 )
 
 const oauthAuthFlowTTL = 10 * time.Minute
 
 type oauthStateRequest struct {
-	Provider string          `json:"provider"`
-	Intent   string          `json:"intent"`
-	Aff      string          `json:"aff,omitempty"`
-	Scope    string          `json:"scope,omitempty"`
-	Context  json.RawMessage `json:"context,omitempty"`
+	Embed    *mcpsvc.EmbedRequest `json:"embed,omitempty"`
+	Provider string               `json:"provider"`
+	Intent   string               `json:"intent"`
+	Aff      string               `json:"aff,omitempty"`
+	Scope    string               `json:"scope,omitempty"`
+	Context  json.RawMessage      `json:"context,omitempty"`
 }
 
 type oauthFlowPayload struct {
+	Embed           *mcpsvc.IntegrationIdentity    `json:"embed,omitempty"`
+	Challenge       string                         `json:"challenge,omitempty"`
 	AffiliateCode   string                         `json:"affiliate_code,omitempty"`
 	Verification    *service.OAuthVerificationFlow `json:"verification,omitempty"`
 	Telegram        *oauth.TelegramOAuthFlow       `json:"telegram,omitempty"`
@@ -63,6 +68,27 @@ func GenerateOAuthCode(c *gin.Context) {
 	userID := 0
 	sessionID := ""
 	flowPayload := oauthFlowPayload{AffiliateCode: request.Aff}
+	// Embedded sign-in must prove both the expected account and the browser
+	// that started this transaction. Never log out an existing dashboard here.
+	var verifier string
+	if request.Embed != nil {
+		provider, ok := oauth.GetProvider(request.Provider).(*oauth.GenericOAuthProvider)
+		base, err := mcpsvc.PublicURL()
+		if !ok || err != nil || request.Provider != "casdoor" || request.Intent != model.AuthFlowIntentLogin ||
+			request.Aff != "" || c.GetHeader("Origin") != base || c.GetHeader("X-MCP-Request") != "1" {
+			c.AbortWithStatus(403)
+			return
+		}
+		entry, err := request.Embed.Lookup()
+		if err != nil || provider.GetProviderId() != entry.Identity.ProviderID {
+			c.AbortWithStatus(403)
+			return
+		}
+		verifier = oauth2.GenerateVerifier()
+		flowPayload.Challenge = oauth2.S256ChallengeFromVerifier(verifier)
+		flowPayload.Embed = &entry.Identity
+		userID = entry.Identity.UserID
+	}
 	bindingStarted := false
 	if request.Provider == "telegram" {
 		telegramFlow, err := oauth.NewTelegramOAuthFlow()
@@ -132,6 +158,10 @@ func GenerateOAuthCode(c *gin.Context) {
 	}
 	bindingStarted = request.Intent == model.AuthFlowIntentBind
 	data := gin.H{"flow_token": state, "expires_at": expiresAt.Unix()}
+	if verifier != "" {
+		http.SetCookie(c.Writer, &http.Cookie{Name: "__Host-mcp-login-" + state, Value: verifier, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, Path: "/", MaxAge: 90})
+		data["challenge"] = flowPayload.Challenge
+	}
 	if flowPayload.Telegram != nil {
 		data["authorization_url"] = flowPayload.Telegram.AuthorizationURL(state)
 	}
@@ -249,6 +279,20 @@ func HandleOAuth(c *gin.Context) {
 		})
 		return
 	}
+	var expected *mcpsvc.IntegrationIdentity
+	if pendingFlow.Intent == model.AuthFlowIntentLogin && pendingFlow.UserId > 0 {
+		var payload oauthFlowPayload
+		cookie := "__Host-mcp-login-" + state
+		verifier, _ := c.Cookie(cookie)
+		if common.UnmarshalJsonStr(pendingFlow.Payload, &payload) != nil || payload.Embed == nil || verifier == "" ||
+			oauth2.S256ChallengeFromVerifier(verifier) != payload.Challenge || c.GetHeader("X-MCP-Request") != "1" {
+			c.AbortWithStatus(403)
+			return
+		}
+		http.SetCookie(c.Writer, &http.Cookie{Name: cookie, Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, Path: "/", MaxAge: -1})
+		c.Set("mcp_casdoor_verifier", verifier)
+		expected = payload.Embed
+	}
 	// 5. Exchange code for token
 	code := c.Query("code")
 	token, err := provider.ExchangeToken(c.Request.Context(), code, c)
@@ -281,6 +325,14 @@ func HandleOAuth(c *gin.Context) {
 		return
 	}
 
+	if expected != nil {
+		custom, ok := provider.(*oauth.GenericOAuthProvider)
+		if !ok || custom.GetProviderId() != expected.ProviderID || expected.SubjectHash != model.AccessTokenFingerprint(oauthUser.ProviderUserID) ||
+			expected.UserID != flow.UserId || expected.Validate() != nil {
+			c.AbortWithStatus(403)
+			return
+		}
+	}
 	switch flow.Intent {
 	case model.AuthFlowIntentLogin:
 		handleOAuthLogin(c, provider, oauthUser, token, flow)

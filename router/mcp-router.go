@@ -2,6 +2,7 @@ package router
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/middleware"
@@ -24,7 +25,8 @@ func SetMCPRouter(engine *gin.Engine) {
 	api.GET("/oauth/callback/:id", middleware.CriticalRateLimit(), controller.MCPOAuthCallback)
 	api.GET("/oauth/client/:id", controller.MCPClientMetadata)
 	session := api.Group("", middleware.UserAuth(), func(c *gin.Context) {
-		if _, ok := middleware.GetSessionAuthIdentity(c); !ok {
+		identity, ok := middleware.GetSessionAuthIdentity(c)
+		if !ok {
 			c.AbortWithStatus(http.StatusForbidden)
 			return
 		}
@@ -32,11 +34,25 @@ func SetMCPRouter(engine *gin.Engine) {
 			c.AbortWithStatus(http.StatusForbidden)
 			return
 		}
+		if values := c.Request.Header.Values("X-MCP-Embed"); len(values) > 0 {
+			if len(values) != 1 || len(values[0]) != 43 || strings.HasPrefix(c.FullPath(), "/api/mcp/servers") || mcpsvc.CheckEmbed(values[0], identity, false) != nil {
+				c.AbortWithStatus(http.StatusForbidden)
+				return
+			}
+		}
 		c.Next()
 	})
 	managementLimit := middleware.MCPManagementRateLimit()
 	session.Use(managementLimit)
-	session.POST("/integration/consent", controller.MCPIntegrationConsent)
+	session.POST("/embed/verify", controller.MCPVerifyEmbed)
+	session.DELETE("/embed", func(c *gin.Context) {
+		identity, _ := middleware.GetSessionAuthIdentity(c)
+		if mcpsvc.CheckEmbed(c.GetHeader("X-MCP-Embed"), identity, true) != nil {
+			c.AbortWithStatus(403)
+			return
+		}
+		c.Status(204)
+	})
 	session.GET("/marketplace", controller.MCPList)
 	session.GET("/connections", controller.MCPList)
 	session.POST("/subscriptions/:id", controller.MCPMembership)
@@ -57,9 +73,9 @@ func SetMCPRouter(engine *gin.Engine) {
 	admin.POST("/servers/import", middleware.RequirePermission(authz.MCPManage), controller.MCPWriteServer)
 	admin.PUT("/servers/:id", middleware.RequirePermission(authz.MCPManage), controller.MCPWriteServer)
 	admin.DELETE("/servers/:id", middleware.RequirePermission(authz.MCPManage), controller.MCPWriteServer)
-	// Management requires the API key provisioned for the user OAuth binding.
+	// A bound model key can read connections and attest the expected iframe user.
 	integrations := engine.Group("/api/integrations/mcp", gate, middleware.RouteTag("api"), middleware.DisableCache(), ingress)
-	// Browser requests stay on the engine, including requests to start authorization.
+	// Only the host backend uses these endpoints.
 	integrations.Use(func(c *gin.Context) {
 		if c.GetHeader("Origin") != "" || c.GetHeader("Sec-Fetch-Site") != "" {
 			c.AbortWithStatus(http.StatusForbidden)
@@ -67,18 +83,10 @@ func SetMCPRouter(engine *gin.Engine) {
 		}
 		c.Next()
 	})
-	// Only the trusted backend can supply a return destination. User keys alone
-	// may manage connections but cannot choose a browser redirect.
-	integrations.POST("/connections/:id/authorize", middleware.RootAuth(), controller.RequireMCPAuthorization, managementLimit, controller.MCPIntegrationAuthorize)
 	integrations.Use(controller.RequireMCPIntegration, managementLimit)
-	integrations.GET("/marketplace", controller.MCPList)
+	integrations.POST("/embed-ticket", controller.MCPIssueEmbedTicket)
 	integrations.GET("/connections", controller.MCPList)
 	integrations.GET("/connections/:id", controller.MCPIntegrationConnection)
-	integrations.POST("/personal", controller.MCPWriteServer)
-	integrations.POST("/personal/import", controller.MCPWriteServer)
-	integrations.POST("/subscriptions/:id", controller.MCPMembership)
-	integrations.PUT("/connections/:id", controller.MCPIntegrationConnection)
-	integrations.DELETE("/connections/:id", controller.MCPIntegrationConnection)
 
 	// Keep the data path outside dashboard gzip and model relay middleware.
 	// Browser clients use explicit API keys, not dashboard cookies. Allow the

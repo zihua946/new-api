@@ -196,7 +196,7 @@ func MCPConnect(c *gin.Context) {
 		common.ApiSuccess(c, nil)
 		return
 	}
-	result, err := mcpsvc.StartDashboardConnection(c.Request.Context(), c.Param("id"), identity)
+	result, err := mcpsvc.StartDashboardConnection(c.Request.Context(), c.Param("id"), identity, c.GetHeader("X-MCP-Embed"))
 	if err != nil {
 		mcpError(c, err)
 		return
@@ -248,22 +248,14 @@ func MCPOAuthCallback(c *gin.Context) {
 	http.SetCookie(c.Writer, &http.Cookie{Name: mcpsvc.CookieName(state), Value: "", Path: "/api/mcp/oauth/callback/" + c.Param("id"),
 		MaxAge: -1, HttpOnly: true, Secure: strings.HasPrefix(base, "https://"), SameSite: http.SameSiteLaxMode})
 	completion, err := mcpsvc.CompleteConnection(c.Request.Context(), c.Param("id"), state, cookie, query.Get("code"), query.Get("iss"), query.Get("error"))
-	if completion.Integration != nil {
-		c.Set("mcp_app_id", mcpsvc.IntegrationApp)
-	}
 	mcpAudit(c, completion.UserID, "mcp.oauth.complete", err == nil)
 	result := "success"
 	if err != nil {
 		result = "failed"
 	}
-	if completion.Integration != nil {
-		if err != nil && query.Get("error") == "access_denied" {
-			result = "cancelled"
-		}
-		if target, returnErr := completion.Integration.ResultURL(result); returnErr == nil {
-			c.Redirect(http.StatusSeeOther, target)
-			return
-		}
+	if completion.Popup {
+		c.Redirect(http.StatusSeeOther, base+"/mcp-marketplace?popup="+result)
+		return
 	}
 	c.Redirect(http.StatusSeeOther, base+"/mcp-marketplace?tab=mine&oauth="+result)
 }
@@ -290,7 +282,7 @@ func MCPMembership(c *gin.Context) {
 		if c.Request.Method == http.MethodDelete {
 			err = model.RemoveMCPConnection(c.GetInt("id"), server.ID)
 		} else {
-			_, _, err = model.EnsureMCPConnection(c.GetInt("id"), server.ID, "")
+			_, _, err = model.EnsureMCPConnection(c.GetInt("id"), server.ID)
 		}
 	}
 	mcpAudit(c, c.GetInt("id"), "mcp.connection.change", err == nil)
@@ -341,19 +333,8 @@ func mcpAudit(c *gin.Context, userID int, action string, success bool) {
 			role = user.Role
 		}
 	}
-	serverID := c.Param("id")
-	if serverID == "" {
-		serverID = c.GetString("mcp_server_id")
-	}
-	fields := model.AuditFields{"server_id": serverID}
-	method := "session"
-	if strings.HasPrefix(c.FullPath(), "/api/integrations/mcp/") {
-		method = "mcp_integration"
-	}
-	if app := c.GetString("mcp_app_id"); app != "" {
-		fields["app_id"] = app
-	}
-	model.RecordAuditLog(c, model.AuditLog{UserId: userID, ActorRole: role, AuthMethod: method, Category: model.AuditCategorySecurity,
+	fields := model.AuditFields{"server_id": c.Param("id")}
+	model.RecordAuditLog(c, model.AuditLog{UserId: userID, ActorRole: role, AuthMethod: "session", Category: model.AuditCategorySecurity,
 		Action: action, Success: success, Content: action,
 		Other: model.AuditOther{Op: &model.AuditOperation{Action: action, Params: fields}}})
 }

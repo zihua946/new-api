@@ -48,6 +48,20 @@ func PublicURL() (string, error) {
 	return value, nil
 }
 
+// Only canonical HTTPS origins are eligible for frame-ancestors and postMessage.
+func EmbedOrigins() []string {
+	var origins []string
+	if Enabled() {
+		for raw := range strings.SplitSeq(os.Getenv("MCP_EMBED_ALLOWED_ORIGINS"), ",") {
+			origin, err := common.NormalizeOrigin(raw)
+			if err == nil && strings.HasPrefix(origin, "https://") && !strings.ContainsAny(origin, ";'") {
+				origins = append(origins, origin)
+			}
+		}
+	}
+	return origins
+}
+
 func AllowedOrigin(origin string) bool {
 	if origin == "" {
 		return true

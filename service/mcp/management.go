@@ -35,7 +35,6 @@ type ServerView struct {
 	Source              string            `json:"source"`
 	Description         string            `json:"description"`
 	AuthorizationStatus string            `json:"authorization_status"`
-	CheckStatus         string            `json:"check_status"` // Legacy clients require this field. Checks are now request-scoped.
 	Name                string            `json:"name"`
 	Type                string            `json:"type"`
 	GatewayURL          string            `json:"gateway_url"`
@@ -121,7 +120,7 @@ func ListServers(userID int, scope string, page int, search string) (*ServerPage
 
 func serverView(server *model.MCPServer, row *model.MCPUserConnection, base string) ServerView {
 	view := ServerView{ID: server.ID, Name: server.Name, Description: server.Description, Source: "marketplace", Type: "streamable-http", GatewayURL: base + "/mcp" + server.GatewayPath + "/" + server.ID,
-		Enabled: server.Enabled, Status: "disconnected", AuthorizationStatus: "unauthorized", CheckStatus: "unknown"}
+		Enabled: server.Enabled, Status: "disconnected", AuthorizationStatus: "unauthorized"}
 	if server.OwnerUserID != 0 {
 		view.Source = "personal"
 	}

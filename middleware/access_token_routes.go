@@ -12,16 +12,7 @@ import (
 
 type accessTokenRuleKind int
 
-const (
-	modelCredentialAccessTokenRoute  = "POST /api/integrations/model-credentials"
-	mcpAuthorizationAccessTokenRoute = "POST /api/integrations/mcp/connections/:id/authorize"
-)
-
-// Keep the legacy exception limited to these two backend requests, independent
-// of any future routes that might accept the same scoped PAT.
-func acceptsPinnedModelCredential(route string) bool {
-	return route == modelCredentialAccessTokenRoute || route == mcpAuthorizationAccessTokenRoute
-}
+const modelCredentialAccessTokenRoute = "POST /api/integrations/model-credentials"
 
 const (
 	// accessTokenRuleScope requires the token to carry scope.
@@ -53,7 +44,8 @@ func accessTokenScopeRule(scope string) accessTokenRouteRule {
 // DeclareAccessTokenPermissionRoute when they are registered.
 var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	// MCP management and user authorization require an interactive dashboard session.
-	"POST /api/mcp/integration/consent":   accessTokenSessionRule,
+	"POST /api/mcp/embed/verify":          accessTokenSessionRule,
+	"DELETE /api/mcp/embed":               accessTokenSessionRule,
 	"GET /api/mcp/marketplace":            accessTokenSessionRule,
 	"GET /api/mcp/connections":            accessTokenSessionRule,
 	"POST /api/mcp/subscriptions/:id":     accessTokenSessionRule,
@@ -375,9 +367,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/billing-unit-invitations/self":                     accessTokenScopeRule("wallet:read"),
 	"POST /api/billing-unit-invitations/:invitation_id/:action":  accessTokenScopeRule("wallet:write"),
 
-	// Only provisioning and starting user-confirmed MCP authorization share this grant.
-	modelCredentialAccessTokenRoute:  accessTokenScopeRule(service.ModelCredentialAccessTokenScope),
-	mcpAuthorizationAccessTokenRoute: accessTokenScopeRule(service.ModelCredentialAccessTokenScope),
+	modelCredentialAccessTokenRoute: accessTokenScopeRule(service.ModelCredentialAccessTokenScope),
 
 	// router/relay-router.go
 	"POST /pg/chat/completions": accessTokenSessionRule,
