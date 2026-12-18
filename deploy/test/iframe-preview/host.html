@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MCP 市场 · 嵌入预览</title>
+  <style nonce="CSP_NONCE">
+    * { box-sizing:border-box }
+    body { margin:0; display:flex; flex-direction:column; height:100vh; height:100dvh; color:#17243b; background:#f5f7fa; font:14px/1.6 system-ui,sans-serif }
+    header { display:flex; align-items:center; gap:12px; padding:0 4vw; height:60px; flex:none; background:white; border-bottom:1px solid #e0e6ed }
+    header svg { color:#2454ce }
+    strong { font-size:16px }
+    small { color:#3358a5; background:#eff4ff; border-radius:5px; padding:1px 7px }
+    a { color:#365577; text-decoration:none }
+    header a { margin-left:auto; font-size:13px }
+    main { margin:clamp(8px,2vw,24px) auto; width:min(94vw,1440px); flex:1; min-height:0; display:grid; background:white; border:1px solid #dfe6ee; border-radius:14px; overflow:hidden; box-shadow:0 4px 18px #16325906 }
+    main > * { grid-area:1 / 1; min-width:0; min-height:0 }
+    section { place-self:center; padding:24px; text-align:center }
+    h1 { font-size:22px; margin:0 }
+    p { color:#52627b; max-width:28em; margin:10px auto 22px }
+    section a { display:inline-block; background:#2454ce; border-radius:8px; padding:9px 18px; color:white; font-weight:500 }
+    iframe { width:100%; height:100%; border:0 }
+    [hidden] { display:none }
+    @media(max-width:600px) { header { height:50px; gap:8px } main { width:100%; border:0; border-radius:0; margin:0 } }
+  </style>
+</head>
+<body>
+  <header>
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><rect x="2" y="2" width="8" height="8" rx="2"/><rect x="2" y="14" width="8" height="8" rx="2"/><rect x="14" y="14" width="8" height="8" rx="2"/><path d="M18 2v8m-4-4h8"/></svg>
+    <strong>工具工作台</strong><small>嵌入预览</small><a href="/mcp-preview/">重新加载</a>
+  </header>
+  <main>
+    <section role="status">
+      <h1>正在打开 MCP 市场</h1>
+      <p>正在确认测试站登录状态…</p>
+      <a id="login" href="API_ORIGIN/sign-in" target="_blank" rel="noopener noreferrer" hidden>登录测试站 ↗</a>
+    </section>
+    <iframe id="market" title="MCP 市场" hidden></iframe>
+  </main>
+  <iframe id="session" title="测试站会话" hidden></iframe>
+  <script nonce="CSP_NONCE">
+    const api = 'API_ORIGIN'
+    const market = document.querySelector('#market')
+    const bridge = document.querySelector('#session')
+    const notice = document.querySelector('section')
+    const login = document.querySelector('#login')
+    let pending, active
+    let timer = setTimeout(failed, 15000)
+
+    function message(title, detail, showLogin = false) {
+      clearTimeout(timer)
+      market.hidden = true
+      if (active) market.contentWindow.postMessage({ type: 'mcp.logout', nonce: active }, api)
+      active = pending = null
+      market.removeAttribute('src')
+      notice.hidden = false
+      notice.querySelector('h1').textContent = title
+      notice.querySelector('p').textContent = detail
+      login.hidden = !showLogin
+    }
+    function failed() {
+      message('暂时无法打开市场', '请重新加载页面。如果问题持续，请检查测试站的登录状态。')
+    }
+    window.addEventListener('message', event => {
+      if (event.origin !== api) return
+      const { type, nonce, ticket } = event.data || {}
+      if (event.source === market.contentWindow) {
+        if (type !== 'mcp.ready' || typeof nonce !== 'string' || !/^[a-f0-9-]{36}$/.test(nonce)) return
+        pending = nonce
+        clearTimeout(timer)
+        timer = setTimeout(failed, 19000)
+        bridge.contentWindow.postMessage({ type: 'preview.issue', nonce }, api)
+        return
+      }
+      if (event.source !== bridge.contentWindow) return
+      switch (type) {
+        case 'preview.open':
+          message('正在打开 MCP 市场', '正在验证测试站会话…')
+          timer = setTimeout(failed, 25000)
+          market.src = api + '/mcp-marketplace?embed=true'
+          break
+        case 'preview.ticket':
+          if (!pending || nonce !== pending || typeof ticket !== 'string' || ticket.length !== 43) return
+          clearTimeout(timer)
+          active = pending
+          pending = null
+          market.contentWindow.postMessage({ type: 'mcp.ticket', nonce, ticket }, api)
+          notice.hidden = true
+          market.hidden = false
+          break
+        case 'preview.login':
+          message('登录后查看 MCP 市场', '请在新标签页选择 Knowyet SSO 登录测试站。登录后回到这里，市场会自动加载。', true)
+          break
+        case 'preview.account':
+          message('请使用 Knowyet SSO 账号', '当前测试账号没有绑定 Casdoor。请在测试站切换账号，再重新加载本页。', true)
+          break
+        case 'preview.changed':
+          location.reload()
+          break
+        case 'preview.error':
+          failed()
+      }
+    })
+    window.addEventListener('pagehide', () => {
+      if (active) market.contentWindow.postMessage({ type: 'mcp.logout', nonce: active }, api)
+    })
+    window.addEventListener('pageshow', event => { if (event.persisted) location.reload() })
+    bridge.src = api + '/mcp-preview/bridge'
+  </script>
+</body>
+</html>
