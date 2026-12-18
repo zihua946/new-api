@@ -17,7 +17,7 @@
     main > * { grid-area:1 / 1; min-width:0; min-height:0 }
     section { place-self:center; padding:24px; text-align:center }
     h1 { font-size:22px; margin:0 }
-    p { color:#52627b; max-width:28em; margin:10px auto 22px }
+    p { white-space:pre-line; color:#52627b; max-width:28em; margin:10px auto 22px }
     section a { display:inline-block; background:#2454ce; border-radius:8px; padding:9px 18px; color:white; font-weight:500 }
     iframe { width:100%; height:100%; border:0 }
     [hidden] { display:none }
@@ -89,7 +89,7 @@
           market.hidden = false
           break
         case 'preview.login':
-          message('登录后查看 MCP 市场', '请在新标签页选择 Knowyet SSO 登录测试站。登录后回到这里，市场会自动加载。', true)
+          message('登录后查看 MCP 市场', '在新标签页选择「使用 casdoor 继续」。\n登录后回到这里，市场会自动加载。', true)
           break
         case 'preview.account':
           message('请使用 Knowyet SSO 账号', '当前测试账号没有绑定 Casdoor。请在测试站切换账号，再重新加载本页。', true)
