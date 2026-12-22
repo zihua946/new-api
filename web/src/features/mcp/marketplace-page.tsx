@@ -48,7 +48,8 @@ import {
   mutationDigest,
   type MCPServer,
 } from './api'
-import { AuthorizationTab, redirectToAuthorization } from './authorization-tab'
+import { AuthorizationTab } from './authorization-tab'
+import { redirectToAuthorization } from './authorization-window'
 import { ConnectionDetails } from './connection-details'
 import { EmbeddedMarket, PopupResult } from './embed'
 import { AddServerMenu, ServerEditor, ServerPagination } from './server-actions'

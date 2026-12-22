@@ -692,7 +692,7 @@ test('only the trusted opener can deliver one ticket to the signed-in authorizat
     .mockRejectedValue(new Error('expired'))
   await renderPage(
     'marketplace',
-    '&authorize=true&origin=' + encodeURIComponent(origin)
+    `&authorize=true&origin=${encodeURIComponent(origin)}`
   )
   await waitFor(() =>
     expect(host.postMessage).toHaveBeenCalledWith(

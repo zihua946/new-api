@@ -36,6 +36,7 @@ import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { setEmbedProof } from './api'
+import { isAuthorizationWindow } from './authorization-window'
 
 interface Match {
   origin: string
@@ -261,18 +262,17 @@ const closeDelay = 2000
 export function PopupResult(props: { failed: boolean }) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
-  const [popup] = useState(() => {
-    try {
-      return sessionStorage.getItem('mcp:popup') === '1'
-    } catch {
-      return false
-    }
-  })
+  const [popup] = useState(isAuthorizationWindow)
   const [remaining, setRemaining] = useState(popup ? closeDelay : 0)
 
   useEffect(() => {
     if (!popup) return
-    sessionStorage.removeItem('mcp:popup')
+    try {
+      sessionStorage.removeItem('mcp:popup')
+    } catch {
+      setRemaining(0)
+      return
+    }
     const deadline = performance.now() + closeDelay
     const tick = window.setInterval(() => {
       setRemaining(Math.max(0, deadline - performance.now()))

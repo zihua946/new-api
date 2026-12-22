@@ -26,16 +26,7 @@ import type { SystemStatus } from '@/features/auth/types'
 import { statusQueryOptions } from '@/lib/status-query'
 
 import { mutateServer } from './api'
-
-export function redirectToAuthorization(tab: Window, target: string) {
-  tab.opener = null
-  try {
-    tab.sessionStorage.setItem('mcp:popup', '1')
-  } catch {
-    // The result page will offer manual closing if storage is disabled.
-  }
-  tab.location.replace(target)
-}
+import { redirectToAuthorization } from './authorization-window'
 
 export function AuthorizationTab(props: { origin?: string }) {
   const { t } = useTranslation()
@@ -66,8 +57,9 @@ export function AuthorizationTab(props: { origin?: string }) {
         event.data?.type !== 'mcp.authorize' ||
         typeof event.data.ticket !== 'string' ||
         !/^[\w-]{43}$/.test(event.data.ticket)
-      )
+      ) {
         return
+      }
       window.removeEventListener('message', receive)
       window.clearTimeout(timeout)
       window.opener = null
