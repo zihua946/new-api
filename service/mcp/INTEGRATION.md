@@ -1,20 +1,25 @@
 # known-engine 接入 new-api MCP 网关
 
-用户在 known-engine 内嵌的 MCP 市场中连接服务。每个服务首次要求 OAuth 时，用户完成一次授权，new-api 保存凭据并在调用时按需刷新。known-engine 后端使用该用户调用模型的 API Key 访问已连接的服务。关闭市场页面后，后台任务仍可继续调用。
+known-engine 和其他自研系统可以各自提供 MCP 市场，由各自的后端（BFF）调用同一个 new-api。个人服务、连接开关和上游 OAuth 授权按 **new-api 用户和服务** 保存。只要两个系统把同一身份解析到同一个 new-api 用户，用户在一个系统添加并连接的个人服务、已授权的市场服务就能在另一个系统直接使用。每个系统都要先验证自己的登录会话，独立查询该用户的连接。
 
 ```text
-known-engine 前端 ── iframe ──→ new-api MCP 市场
-known-engine 后端 ── 模型 API Key ──→ new-api MCP 网关 ──→ MCP Server
+业务系统的市场 → 该系统 BFF → new-api 连接接口
+需要 OAuth 时 → 独立标签页 → new-api 身份校验 → 上游授权 → new-api 回调
+后台任务 → 用户模型 API Key → new-api MCP 网关 → MCP Server
 ```
+
+用户暂停连接、删除授权或移除服务会影响所有使用这条连接的系统。不同用户彼此隔离。上游令牌只保存在 new-api，关闭授权标签页后后台任务仍可继续调用。采用内嵌市场的宿主可继续使用 iframe 集成。
 
 ## 1. 配置 new-api 和 Casdoor
 
-known-engine 和 new-api 使用同站点的不同 HTTPS 源，各自管理登录 Cookie。以下示例中，new-api 的公开源是 `https://api.example.com`，允许两个宿主站点嵌入市场。
+各系统和 new-api 分别管理登录会话。下面以两个自研系统为例。为每个系统生成独立的随机密钥（例如用 `openssl rand -hex 32`），仅在服务端配置。占位符要替换成至少 32 个可见非空白 ASCII 字符。
 
 ```dotenv
 MCP_ENABLED=true
 MCP_PUBLIC_BASE_URL=https://api.example.com
-MCP_EMBED_ALLOWED_ORIGINS=https://www.example.com,https://example.com
+MCP_BFF_SECRETS='{"https://engine.example.com":"<engine-secret>","https://office.example.com":"<office-secret>"}'
+# 仅使用 iframe 时需要
+# MCP_EMBED_ALLOWED_ORIGINS=https://www.example.com,https://example.com
 SESSION_COOKIE_SECURE=true
 SESSION_COOKIE_TRUSTED_URL=https://api.example.com
 ```
@@ -24,7 +29,14 @@ SESSION_COOKIE_TRUSTED_URL=https://api.example.com
 - 在 new-api 启用自定义 OAuth 提供方 `casdoor`，设置 `user_id_field=sub`、`well_known={issuer}/.well-known/openid-configuration`，将 `access_policy` 留空。两端使用相同的 Casdoor `issuer` 和用户 `sub`。
 - 在 Casdoor 为 new-api 应用登记回调地址 `https://api.example.com/oauth/casdoor`，启用授权码流程、PKCE S256 和 `enableAutoSignin`。自动登录依赖浏览器中该组织的有效 Casdoor 会话。
 
-调用 `GET /api/status`，确认 `data.mcp_enabled` 为 `true`，且 `data.mcp_embed_origins` 包含当前父页面的精确源。
+known-engine 后端沿用原有模型取钥配置，另设以下两项。这里的 `/mcp` 地址只用于确定本系统的浏览器源，OAuth 不向它回传授权码。new-api 集成接口基址应与 `MCP_PUBLIC_BASE_URL` 一致。
+
+```dotenv
+NEW_API_MCP_RETURN_URL=https://engine.example.com/mcp
+NEW_API_MCP_BFF_SECRET=<engine-secret>
+```
+
+配置生效后调用 `GET /api/status`，确认 `data.mcp_enabled` 为 `true`，且 `data.mcp_bff_origins` 包含本系统的精确 HTTPS 源。未配置有效密钥时 BFF 写接口默认关闭。仅查询、调用已有连接的系统无需新增密钥。iframe 的嵌入许可由 `data.mcp_embed_origins` 单独控制。
 
 ## 2. 后端取得用户的模型 API Key
 
@@ -45,12 +57,34 @@ known-engine 后端先验证登录会话、身份令牌的签名、签发方、�
 | 用途 | 请求 | 访问条件 |
 | --- | --- | --- |
 | 为 iframe 签票 | `POST /api/integrations/mcp/embed-ticket` | 模型密钥通过 `model_token_id` 唯一绑定到用户的 OAuth 身份，签票身份与绑定一致 |
+| 浏览市场 | `GET /api/integrations/mcp/marketplace` | 使用已绑定的用户模型密钥 |
 | 查询连接 | `GET /api/integrations/mcp/connections` 和 `GET /api/integrations/mcp/connections/{id}` | 使用同一绑定密钥 |
 | 调用工具 | 对 `/mcp/{id}` 发送 `GET`、`POST` 或 `DELETE` | 属于该用户的有效模型密钥，通过用户、来源 IP、服务和连接检查 |
 
 表中接口仅供后端调用。带有 `Origin`、`Sec-Fetch-Site` 或 `Sec-Fetch-Mode` 的请求及跨域预检会被拒绝。Root PAT 和模型密钥只保存在后端，MCP 服务的上游令牌由 new-api 保管。
 
-## 3. 前端嵌入市场
+## 3. 自研市场和一次性授权入口
+
+前端只向本系统的 BFF 请求操作。BFF 校验当前会话及请求来源，从服务端配置取得精确的 `X-MCP-BFF-Origin` 和 `X-MCP-BFF-Secret`，在以下写请求中同时发送这两个请求头和用户的模型密钥。禁止将这两个请求头从浏览器原样转发。列表、详情和工具调用不需要业务系统密钥。
+
+| 操作 | 相对 `/api/integrations/mcp` 的请求 | 说明 |
+| --- | --- | --- |
+| 新增或导入个人服务 | `POST /personal` 或 `POST /personal/import` | 单个服务提交 `name`、`url` 和可选 `headers` 等，导入提交 `mcpServers`。按返回的 `id` 或 `ids` 逐项连接 |
+| 连接 | `POST /connections/{id}/authorize` | 无需请求体，服务端判断是否需要 OAuth |
+| 暂停或恢复 | `PUT /connections/{id}` | 提交 `{"enabled":false}` 或 `{"enabled":true}`，恢复时复用已有授权 |
+| 删除授权 | `DELETE /connections/{id}` | 提醒用户会影响所有系统，确认后再删除 |
+
+以连接 GitHub MCP 为例，前端只信任服务端查询到的连接状态。
+
+1. BFF 收到 `data.connected=true` 时直接刷新开关。无需 OAuth、匿名协商成功或能复用已有授权时都不打开标签页。
+2. 收到 `data.connected=false` 时，BFF 校验 `data.authorize_url` 精确等于 new-api 公开源的 `/mcp-marketplace?authorize=true&origin=<编码后的本系统源>`，将该地址和一次性 `data.ticket` 交给当前用户的前端。票据有效期 **90 秒**，只保存在内存，禁止写入 URL、日志和浏览器存储。
+3. 前端注册消息监听器再打开该地址。弹窗被拦截时，允许用户点击继续。标签页使用 new-api 面板会话，必要时先登录，向指定宿主发送 `{type:"mcp.authorize.ready"}`。宿主校验消息类型、窗口引用及 new-api 精确源，仅向该窗口和源回复一次 `{type:"mcp.authorize",ticket}`。
+4. 标签页核验发送窗口和业务系统源，断开 opener，使用面板会话向同源 `POST /api/mcp/oauth/launch` 提交 `{origin,ticket}`。new-api 校验用户、业务系统、密钥绑定及服务和连接版本，消费票据，再签发绑定该浏览器的 OAuth 请求。错号、过期或重放时应从市场重新发起。
+5. new-api 在回调中校验一次性 state、浏览器 Cookie、登录会话及授权服务器，使用 PKCE S256 换取并加密保存上游令牌。结果页显示 **2 秒**进度条后尝试关闭，若浏览器限制自动关闭则提示手动关闭。取消、失败和手动关页同样要重新查询连接，不能根据窗口关闭、消息或 URL 判定成功。
+
+### 可选的 iframe 集成
+
+iframe 适用于同站点不同 HTTPS 源的系统。
 
 known-engine 顶层页面先注册 `message` 监听器，再直接加载 iframe，并允许市场打开授权窗口。
 
@@ -96,7 +130,7 @@ Casdoor 登录用于确认访问市场的用户。上游 OAuth 授权按用户�
 
 需要 OAuth 时，new-api 优先请求 Bearer 挑战中的 `scope`。若挑战未指定范围，则一次请求受保护资源元数据中 `scopes_supported` 列出的全部权限。两者均未提供时省略 `scope`，由授权服务器决定授予范围。
 
-市场在独立窗口打开授权页。new-api 使用授权码和 PKCE S256，在 `/api/mcp/oauth/callback/{id}` 处理回调。窗口关闭后，市场重新查询连接状态。用户完成授权后，网关复用已保存的凭据。具体工具能否访问由上游判定。
+内嵌市场仅在需要授权时打开独立窗口，独立面板保留原页跳转。new-api 使用授权码和 PKCE S256，在 `/api/mcp/oauth/callback/{id}` 处理回调。窗口关闭后，市场重新查询连接状态。用户完成授权后，网关复用已保存的凭据。具体工具能否访问由上游判定。
 
 用户在市场的「我的」中管理连接。
 
