@@ -39,6 +39,7 @@ const clients: QueryClient[] = []
 afterEach(() => {
   for (const client of clients.splice(0)) client.clear()
   useAuthStore.getState().auth.reset()
+  vi.unstubAllGlobals()
 })
 
 async function renderPage(
@@ -57,7 +58,11 @@ async function renderPage(
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
-  client.setQueryData(['status'], { mcp_enabled: true })
+  client.setQueryData(['status'], {
+    mcp_enabled: true,
+    mcp_embed_origins: ['https://engine.example'],
+    mcp_bff_origins: ['https://engine.example'],
+  })
   clients.push(client)
   const root = createRootRoute()
   const route = createRoute({
@@ -610,4 +615,120 @@ test('an invalid grant opens details for explicit deletion without starting OAut
     dialog.getByRole('button', { name: 'Delete authorization' })
   ).toBeEnabled()
   expect(request).not.toHaveBeenCalled()
+})
+
+test('an embedded anonymous connection enables the switch without opening a blank tab', async () => {
+  const user = userEvent.setup()
+  const host = { postMessage: vi.fn() }
+  const origin = 'https://engine.example'
+  const frame = new Proxy(window, {
+    get(target, prop) {
+      if (prop === 'top' || prop === 'parent') return host
+      return Reflect.get(target, prop)
+    },
+  })
+  vi.stubGlobal('window', frame)
+  useAuthStore.getState().auth.setBundle({
+    user: { id: 1, username: 'alice', role: ROLE.USER },
+    session: {
+      sid: 'session',
+      current: true,
+      login_method: 'password',
+      ip: '',
+      user_agent: '',
+      created_at: 0,
+      last_active_at: 0,
+      expires_at: 3600,
+    },
+    access_token: 'session-token',
+    token_type: 'Bearer',
+    access_expires_at: 3600,
+  })
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response()))
+  vi.spyOn(api, 'post').mockResolvedValue(
+    success({ proof: 'p'.repeat(43), expires_in: 600 })
+  )
+  vi.spyOn(api, 'get')
+    .mockResolvedValueOnce(catalog([{ ...market, has_connection: true }]))
+    .mockResolvedValue(
+      catalog([
+        {
+          ...market,
+          has_connection: true,
+          status: 'connected',
+          authorization_status: 'not_required',
+        },
+      ])
+    )
+  vi.spyOn(api, 'request').mockResolvedValue(success())
+  const open = vi.spyOn(window, 'open').mockReturnValue(null)
+  await renderPage('mine', '&embed=true')
+  await waitFor(() =>
+    expect(host.postMessage).toHaveBeenCalledWith(
+      { type: 'mcp.ready', nonce: expect.any(String) },
+      origin
+    )
+  )
+  const nonce = host.postMessage.mock.calls[0][0].nonce
+  const msg = new MessageEvent('message', {
+    origin,
+    data: { type: 'mcp.ticket', nonce, ticket: 't'.repeat(43) },
+  })
+  Object.defineProperty(msg, 'source', { value: host })
+  window.dispatchEvent(msg)
+  await user.click(await screen.findByRole('switch'))
+  await waitFor(() => expect(screen.getByRole('switch')).toBeChecked())
+  expect(open).not.toHaveBeenCalled()
+})
+
+test('only the trusted opener can deliver one ticket to the signed-in authorization tab', async () => {
+  const origin = 'https://engine.example'
+  const ticket = 't'.repeat(43)
+  const host = { postMessage: vi.fn() }
+  vi.stubGlobal('opener', host)
+  const get = vi.spyOn(api, 'get').mockResolvedValue(catalog([market]))
+  const request = vi
+    .spyOn(api, 'request')
+    .mockRejectedValue(new Error('expired'))
+  await renderPage(
+    'marketplace',
+    '&authorize=true&origin=' + encodeURIComponent(origin)
+  )
+  await waitFor(() =>
+    expect(host.postMessage).toHaveBeenCalledWith(
+      { type: 'mcp.authorize.ready' },
+      origin
+    )
+  )
+  function send(sender: unknown, sourceOrigin: string, value: string) {
+    const msg = new MessageEvent('message', {
+      origin: sourceOrigin,
+      data: { type: 'mcp.authorize', ticket: value },
+    })
+    Object.defineProperty(msg, 'source', { value: sender })
+    window.dispatchEvent(msg)
+  }
+  send({}, origin, ticket)
+  send(host, 'https://other.example', ticket)
+  send(host, origin, 'short')
+  expect(request).not.toHaveBeenCalled()
+  send(host, origin, ticket)
+  send(host, origin, ticket)
+  expect(
+    await screen.findByText(
+      'MCP authorization expired or could not be verified.'
+    )
+  ).toBeVisible()
+  expect(request).toHaveBeenCalledOnce()
+  expect(request).toHaveBeenCalledWith(
+    expect.objectContaining({
+      method: 'POST',
+      url: '/api/mcp/oauth/launch',
+      singleUseAuthorization: true,
+      data: JSON.stringify({ origin, ticket }),
+      headers: expect.objectContaining({ 'X-MCP-Request': '1' }),
+    })
+  )
+  expect(get).not.toHaveBeenCalled()
+  expect(sessionStorage.getItem('mcp:popup')).toBeNull()
 })

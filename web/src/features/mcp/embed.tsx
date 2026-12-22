@@ -17,17 +17,22 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
+import { CircleCheck, CircleX, Terminal } from 'lucide-react'
 import { type ReactNode, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
+import { Progress, ProgressLabel } from '@/components/ui/progress'
 import type { SystemStatus } from '@/features/auth/types'
+import { toIntlLocale } from '@/i18n/languages'
 import { api, applyAuthBundle, isAuthBundle } from '@/lib/api'
+import { formatNumber } from '@/lib/format'
 import { buildOAuthAuthorizationUrl } from '@/lib/oauth'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { statusQueryOptions } from '@/lib/status-query'
+import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { setEmbedProof } from './api'
@@ -251,20 +256,92 @@ export function EmbeddedMarket({ children }: { children: ReactNode }) {
   return children
 }
 
-export function PopupResult({ failed }: { failed: boolean }) {
-  const { t } = useTranslation()
+const closeDelay = 2000
+
+export function PopupResult(props: { failed: boolean }) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const [popup] = useState(() => {
+    try {
+      return sessionStorage.getItem('mcp:popup') === '1'
+    } catch {
+      return false
+    }
+  })
+  const [remaining, setRemaining] = useState(popup ? closeDelay : 0)
+
   useEffect(() => {
-    if (!sessionStorage.getItem('mcp:popup')) return
+    if (!popup) return
     sessionStorage.removeItem('mcp:popup')
-    window.close()
-  }, [])
+    const deadline = performance.now() + closeDelay
+    const tick = window.setInterval(() => {
+      setRemaining(Math.max(0, deadline - performance.now()))
+    }, 100)
+    const close = window.setTimeout(() => {
+      window.clearInterval(tick)
+      setRemaining(0)
+      window.close()
+    }, closeDelay)
+    return () => {
+      window.clearInterval(tick)
+      window.clearTimeout(close)
+    }
+  }, [popup])
+
+  const Icon = props.failed ? CircleX : CircleCheck
+  const color = props.failed ? 'text-destructive' : 'text-success'
   return (
-    <ErrorState
-      title={
-        failed
-          ? t('MCP authorization failed or expired. Please reconnect.')
-          : t('MCP authorization completed.')
-      }
-    />
+    <main className='dark grid min-h-svh place-items-center bg-radial from-slate-800 to-slate-950 p-4 font-mono'>
+      <section className='w-full max-w-xl min-w-0 overflow-hidden rounded-xl border border-slate-600 bg-gray-950 shadow-2xl'>
+        <header className='relative flex items-center justify-center gap-2 border-b border-slate-700 bg-slate-800 py-3 text-xs text-slate-300'>
+          <div aria-hidden='true' className='absolute left-4 flex gap-1.5'>
+            <span className='bg-destructive size-2.5 rounded-full' />
+            <span className='bg-warning size-2.5 rounded-full' />
+            <span className='bg-success size-2.5 rounded-full' />
+          </div>
+          <Terminal aria-hidden='true' className='size-4' />
+          MCP / OAuth
+        </header>
+        <div className='flex flex-col gap-9 px-6 py-10 sm:p-12'>
+          <div
+            role={props.failed ? 'alert' : 'status'}
+            className={cn('flex items-start gap-3', color)}
+          >
+            <Icon aria-hidden='true' className='mt-0.5 size-6 shrink-0' />
+            <h1 className='text-lg leading-7 font-semibold text-balance sm:text-xl'>
+              {props.failed
+                ? t('MCP authorization failed or expired. Please reconnect.')
+                : t('MCP authorization completed.')}
+            </h1>
+          </div>
+          {remaining > 0 ? (
+            <Progress
+              value={Math.round(((closeDelay - remaining) / closeDelay) * 100)}
+              locale={locale}
+              className={cn(
+                'items-baseline [&_[data-slot=progress-indicator]]:bg-current [&_[data-slot=progress-indicator]]:duration-100 [&_[data-slot=progress-indicator]]:ease-linear motion-reduce:[&_[data-slot=progress-indicator]]:transition-none [&_[data-slot=progress-track]]:bg-slate-700',
+                color
+              )}
+            >
+              <ProgressLabel className='flex-1 text-slate-300'>
+                {t('Closing this tab automatically')}
+              </ProgressLabel>
+              <span
+                aria-hidden='true'
+                className='text-sm text-slate-300 tabular-nums'
+              >
+                {t('{{value}}s', {
+                  value: formatNumber(Math.ceil(remaining / 100) / 10, locale),
+                })}
+              </span>
+            </Progress>
+          ) : (
+            <p className='text-sm text-slate-300'>
+              {t('You can close this tab.')}
+            </p>
+          )}
+        </div>
+      </section>
+    </main>
   )
 }

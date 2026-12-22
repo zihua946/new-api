@@ -48,6 +48,7 @@ import {
   mutationDigest,
   type MCPServer,
 } from './api'
+import { AuthorizationTab, redirectToAuthorization } from './authorization-tab'
 import { ConnectionDetails } from './connection-details'
 import { EmbeddedMarket, PopupResult } from './embed'
 import { AddServerMenu, ServerEditor, ServerPagination } from './server-actions'
@@ -61,7 +62,10 @@ interface MutationInput {
 }
 
 export function MarketplacePage() {
-  const { embed, popup } = useSearch({ strict: false })
+  const { embed, popup, authorize, origin } = useSearch({ strict: false })
+  if (authorize && window.self === window.top) {
+    return <AuthorizationTab origin={origin} />
+  }
   if (popup && window.self === window.top) {
     return <PopupResult failed={popup === 'failed'} />
   }
@@ -125,12 +129,6 @@ function MarketplaceCatalog({ embedded = false }: { embedded?: boolean }) {
       }
       const connectSaved =
         input.method === 'POST' && input.path.startsWith('/api/mcp/personal')
-      const mayAuthorize =
-        connectSaved ||
-        (input.method === 'POST' &&
-          /^\/api\/mcp\/connections\/[^/]+$/.test(input.path))
-      const reserved =
-        embedded && mayAuthorize ? window.open('', '_blank') : null
       let enterMine = input.enterMine
       let redirect: string | undefined
       try {
@@ -151,7 +149,6 @@ function MarketplaceCatalog({ embedded = false }: { embedded?: boolean }) {
         }
         redirect = result.authorization_url
       } finally {
-        if (!redirect) reserved?.close()
         // Discovery can fail after saving the membership. Refresh only the
         // destination page, and let the callback load it after an OAuth redirect.
         const changePage = enterMine && (tab !== 'mine' || page !== 1)
@@ -170,7 +167,7 @@ function MarketplaceCatalog({ embedded = false }: { embedded?: boolean }) {
         }
       }
       if (redirect) {
-        if (embedded) popup.start(redirect, reserved)
+        if (embedded) popup.start(redirect)
         else window.location.assign(redirect)
       }
     },
@@ -479,25 +476,20 @@ function useAuthorizationWindow(userID?: number) {
       if (!active.closed) active.close()
     }
   }, [active, cache, userID])
-  function start(target: string, popup: Window | null) {
+  function start(target: string) {
+    const popup = window.open('', '_blank')
     if (!popup || popup.closed) {
       setBlockedURL(target)
       return
     }
     setBlockedURL('')
-    popup.sessionStorage.setItem('mcp:popup', '1')
-    popup.opener = null
-    popup.location.replace(target)
+    redirectToAuthorization(popup, target)
     setActive(popup)
   }
   const fallback = url ? (
     <ErrorState
       title={t('OAuth pop-up was blocked')}
-      action={
-        <Button onClick={() => start(url, window.open('', '_blank'))}>
-          {t('Authorize')}
-        </Button>
-      }
+      action={<Button onClick={() => start(url)}>{t('Authorize')}</Button>}
     />
   ) : null
   return { pending: Boolean(active), start, fallback }

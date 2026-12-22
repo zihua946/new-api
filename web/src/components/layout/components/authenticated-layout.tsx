@@ -38,11 +38,21 @@ type AuthenticatedLayoutProps = {
 export function AuthenticatedLayout(props: AuthenticatedLayoutProps) {
   const defaultOpen = getCookie('sidebar_state') !== 'false'
   const signedIn = useAuthStore((s) => !!s.auth.user)
-  const market = useRouterState({
-    select: (s) =>
-      s.location.pathname.replace(/\/$/, '') === '/mcp-marketplace',
+  const standaloneMarket = useRouterState({
+    select: ({ location }) => {
+      if (location.pathname.replace(/\/$/, '') !== '/mcp-marketplace') {
+        return false
+      }
+      const { popup, authorize } = location.search
+      return (
+        window.top !== window.self ||
+        popup === 'success' ||
+        popup === 'failed' ||
+        authorize === true
+      )
+    },
   })
-  if (window.top !== window.self && market) {
+  if (standaloneMarket) {
     return (
       <div className='flex h-svh min-h-0 flex-col'>
         <Outlet />

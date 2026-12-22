@@ -24,6 +24,8 @@ import { MCPPage } from '@/features/mcp'
 export const Route = createFileRoute('/_authenticated/mcp-marketplace/')({
   validateSearch: z.object({
     embed: z.literal(true).optional().catch(undefined),
+    authorize: z.literal(true).optional().catch(undefined),
+    origin: z.string().optional().catch(undefined),
     popup: z.enum(['success', 'failed']).optional().catch(undefined),
     tab: z.enum(['marketplace', 'mine']).optional().catch(undefined),
     oauth: z.enum(['success', 'failed']).optional().catch(undefined),
