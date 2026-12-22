@@ -2439,6 +2439,7 @@ func TestMCPResumeRequiresExistingApproval(t *testing.T) {
 }
 
 func TestMCPPartnerAccessBoundaries(t *testing.T) {
+	t.Setenv("MCP_BFF_SECRETS", "")
 	p := partner(t)
 	s := addServer(t, "https://shared.example/mcp", "none")
 	// The engine key works directly. Neither an arbitrary key with a matching
@@ -3012,6 +3013,148 @@ func TestMCPRefreshWaitsForClaimAndRevalidates(t *testing.T) {
 				assert.Equal(t, 200, response.Code)
 				assert.EqualValues(t, 1, up.Calls.Load())
 			}
+		})
+	}
+}
+
+const bffConfig = `{"https://engine.example":"engine-test-secret-with-at-least-32-characters","https://office.example":"office-test-secret-with-at-least-32-characters"}`
+
+func bffHeaders(app string) http.Header {
+	return http.Header{
+		"X-Mcp-Bff-Origin": {"https://" + app + ".example"},
+		"X-Mcp-Bff-Secret": {app + "-test-secret-with-at-least-32-characters"},
+	}
+}
+
+func TestMCPBFFSharedConnections(t *testing.T) {
+	t.Setenv("MCP_BFF_SECRETS", bffConfig)
+	p := partner(t)
+	engine, office := bffHeaders("engine"), bffHeaders("office")
+	up := mockUpstream(t)
+	server := addServer(t, up.Resource, "auto")
+	path := partnerBase + "/connections/" + server.ID
+	for _, header := range []http.Header{
+		{}, {"X-Mcp-Bff-Origin": {"https://office.example"}, "X-Mcp-Bff-Secret": engine.Values("X-MCP-BFF-Secret")},
+		{"X-Mcp-Bff-Origin": engine.Values("X-MCP-BFF-Origin"), "X-Mcp-Bff-Secret": {"bad"}},
+	} {
+		p.request("POST", path+"/authorize", p.key, "", 403, header)
+	}
+	p.request("POST", path+"/authorize", p.admin, "", 401, engine)
+	p.request("POST", path+"/authorize", p.key, "", 403, engine, http.Header{"Origin": {"https://engine.example"}})
+	_, err := model.GetMCPConnection(p.user.Id, server.ID)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	assert.Contains(t, p.request("GET", partnerBase+"/marketplace", p.key, "", 200).Body.String(), server.ID)
+	launch := p.request("POST", path+"/authorize", p.key, "", 200, engine)
+	var entry struct {
+		Data struct {
+			Connected bool
+			URL       string `json:"authorize_url"`
+			Ticket    string
+		}
+	}
+	require.NoError(t, common.Unmarshal(launch.Body.Bytes(), &entry))
+	assert.False(t, entry.Data.Connected)
+	require.Len(t, entry.Data.Ticket, 43)
+	assert.Equal(t, "https://gateway.example/mcp-marketplace?authorize=true&origin=https%3A%2F%2Fengine.example", entry.Data.URL)
+	assert.Empty(t, launch.Result().Cookies())
+	assert.NotContains(t, launch.Body.String(), up.URL)
+	const redeem = "/api/mcp/oauth/launch"
+	body := fmt.Sprintf(`{"ticket":%q,"origin":"https://engine.example"}`, entry.Data.Ticket)
+	other, err := service.CreateLoginSession(p.rootID, "password", "127.0.0.1", "test")
+	require.NoError(t, err)
+	p.request("POST", redeem, other.AccessToken, body, 403)
+	p.request("POST", redeem, p.session, body, 403, http.Header{"Origin": {"https://engine.example"}})
+	p.request("POST", redeem, p.session, strings.Replace(body, "engine.example", "office.example", 1), 403)
+	response := p.request("POST", redeem, p.session, body, 200)
+	p.request("POST", redeem, p.session, body, 403)
+	require.Len(t, response.Result().Cookies(), 1)
+	cookie := response.Result().Cookies()[0]
+	assert.True(t, cookie.Secure && cookie.HttpOnly)
+	var start struct{ Data mcp.ConnectResult }
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &start))
+	target, err := url.Parse(start.Data.URL)
+	require.NoError(t, err)
+	require.Equal(t, "S256", target.Query().Get("code_challenge_method"))
+	up.mu.Lock()
+	up.challenge, up.callback = target.Query().Get("code_challenge"), target.Query().Get("redirect_uri")
+	up.mu.Unlock()
+	callback := cookie.Path + "?code=sample&iss=" + url.QueryEscape(up.URL) + "&state=" + target.Query().Get("state")
+	res := p.request("GET", callback, "", "", 303, http.Header{"Cookie": {cookie.Name + "=" + cookie.Value}})
+	assert.Equal(t, "https://gateway.example/mcp-marketplace?popup=success", res.Header().Get("Location"))
+	assert.Contains(t, p.request("GET", path, p.key, "", 200).Body.String(), `"authorization_status":"authorized"`)
+	assert.Equal(t, 200, invoke(p.engine, server.ID, p.key, "initialize", "").Code)
+	p.request("PUT", path, p.key, `{"enabled":false}`, 200, engine)
+	p.request("PUT", path, p.key, `{"enabled":true}`, 200, office)
+	reused := p.request("POST", path+"/authorize", p.key, "", 200, office)
+	assert.Contains(t, reused.Body.String(), `"connected":true`)
+	assert.NotContains(t, reused.Body.String(), "ticket")
+	assert.EqualValues(t, 1, up.Exchanges.Load())
+
+	public := mockUpstream(t)
+	public.AnonymousHandshake = true
+	created := p.request("POST", partnerBase+"/personal", p.key, fmt.Sprintf(`{"name":"public","url":%q,"headers":{"X-Private":"hidden"}}`, public.Resource), 200, engine)
+	var personal struct{ Data struct{ ID string } }
+	require.NoError(t, common.Unmarshal(created.Body.Bytes(), &personal))
+	require.NotEmpty(t, personal.Data.ID)
+	direct := p.request("POST", partnerBase+"/connections/"+personal.Data.ID+"/authorize", p.key, "", 200, engine)
+	assert.Contains(t, direct.Body.String(), `"connected":true`)
+	assert.NotContains(t, direct.Body.String(), "authorize_url")
+	assert.Empty(t, direct.Result().Cookies())
+	list := p.request("GET", partnerBase+"/connections", p.key, "", 200, office)
+	assert.Contains(t, list.Body.String(), personal.Data.ID)
+	assert.Contains(t, list.Body.String(), server.ID)
+	assert.Contains(t, list.Body.String(), `"authorization_status":"not_required"`)
+	assert.NotContains(t, list.Body.String(), "hidden")
+	assert.NotContains(t, list.Body.String(), "upstream-access")
+	assert.NotContains(t, p.request("GET", "/api/mcp/connections", other.AccessToken, "", 200).Body.String(), personal.Data.ID)
+	p.request("DELETE", path, p.key, "", 200, office)
+	assert.Contains(t, p.request("GET", path, p.key, "", 200, engine).Body.String(), `"authorization_status":"unauthorized"`)
+}
+
+func TestMCPBFFExpiredOrRevokedLaunch(t *testing.T) {
+	for _, reason := range []string{"expired", "paused", "key", "origin", "revoked before callback"} {
+		t.Run(reason, func(t *testing.T) {
+			t.Setenv("MCP_BFF_SECRETS", bffConfig)
+			p := partner(t)
+			up := mockUpstream(t)
+			server := addServer(t, up.Resource, "oauth")
+			start := p.request("POST", partnerBase+"/connections/"+server.ID+"/authorize", p.key, "", 200, bffHeaders("engine"))
+			var result struct{ Data struct{ Ticket string } }
+			require.NoError(t, common.Unmarshal(start.Body.Bytes(), &result))
+			require.NotEmpty(t, result.Data.Ticket)
+			body := fmt.Sprintf(`{"origin":"https://engine.example","ticket":%q}`, result.Data.Ticket)
+			switch reason {
+			case "revoked before callback":
+				response := p.request("POST", "/api/mcp/oauth/launch", p.session, body, 200)
+				require.Len(t, response.Result().Cookies(), 1)
+				cookie := response.Result().Cookies()[0]
+				var auth struct{ Data mcp.ConnectResult }
+				require.NoError(t, common.Unmarshal(response.Body.Bytes(), &auth))
+				target, err := url.Parse(auth.Data.URL)
+				require.NoError(t, err)
+				state := target.Query().Get("state")
+				require.NotEmpty(t, state)
+				t.Setenv("MCP_BFF_SECRETS", "{}")
+				completed, err := mcp.CompleteConnection(t.Context(), server.ID, state, cookie.Value, "authorization-code", up.URL, "")
+				require.Error(t, err)
+				assert.True(t, completed.Popup)
+				t.Setenv("MCP_BFF_SECRETS", bffConfig)
+				_, err = mcp.CompleteConnection(t.Context(), server.ID, state, cookie.Value, "authorization-code", up.URL, "")
+				require.Error(t, err)
+				assert.Zero(t, up.Exchanges.Load())
+				return
+			case "expired":
+				require.NoError(t, model.DB.Model(&model.AuthFlow{}).Where("user_id = ?", p.user.Id).Update("expires_at", time.Now().Add(-time.Minute)).Error)
+			case "paused":
+				require.NoError(t, model.PauseMCPConnection(p.user.Id, server.ID))
+			case "key":
+				require.NoError(t, model.DB.Model(&model.Token{}).Where("user_id = ?", p.user.Id).Update("expired_time", time.Now().Unix()-1).Error)
+			case "origin":
+				t.Setenv("MCP_BFF_SECRETS", "{}")
+			}
+			denied := p.request("POST", "/api/mcp/oauth/launch", p.session, body, 403)
+			assert.Empty(t, denied.Result().Cookies())
+			assert.Zero(t, up.Exchanges.Load())
 		})
 	}
 }

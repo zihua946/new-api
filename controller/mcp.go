@@ -176,32 +176,37 @@ func MCPConnect(c *gin.Context) {
 		return
 	}
 	var err error
-	defer func() { mcpAudit(c, c.GetInt("id"), "mcp.connection.change", err == nil) }()
 	if c.Request.Method == http.MethodPut || c.Request.Method == http.MethodDelete {
 		if _, _, err = service.ValidateLoginSession(identity); err != nil {
 			c.AbortWithStatus(http.StatusUnauthorized)
+			mcpAudit(c, identity.UserID, "mcp.connection.change", false)
 			return
 		}
-		var server *model.MCPServer
-		server, err = model.GetMCPServerForUser(c.Param("id"), identity.UserID)
-		if err != nil {
-			mcpLookupError(c, err)
-			return
-		}
-		err = changeMCPConnection(c, identity.UserID, server)
-		if err != nil {
-			mcpError(c, err)
-			return
-		}
-		common.ApiSuccess(c, nil)
+		MCPChangeConnection(c)
 		return
 	}
+	defer func() { mcpAudit(c, identity.UserID, "mcp.connection.change", err == nil) }()
 	result, err := mcpsvc.StartDashboardConnection(c.Request.Context(), c.Param("id"), identity, c.GetHeader("X-MCP-Embed"))
 	if err != nil {
 		mcpError(c, err)
 		return
 	}
 	sendMCPConnection(c, c.Param("id"), result)
+}
+
+func MCPChangeConnection(c *gin.Context) {
+	userID := c.GetInt("id")
+	server, err := model.GetMCPServerForUser(c.Param("id"), userID)
+	defer func() { mcpAudit(c, userID, "mcp.connection.change", err == nil) }()
+	if err != nil {
+		mcpLookupError(c, err)
+		return
+	}
+	if err = changeMCPConnection(c, userID, server); err != nil {
+		mcpError(c, err)
+		return
+	}
+	common.ApiSuccess(c, nil)
 }
 
 func changeMCPConnection(c *gin.Context, userID int, server *model.MCPServer) error {
@@ -315,8 +320,19 @@ func mcpAudit(c *gin.Context, userID int, action string, success bool) {
 			role = user.Role
 		}
 	}
-	fields := model.AuditFields{"server_id": c.Param("id")}
-	model.RecordAuditLog(c, model.AuditLog{UserId: userID, ActorRole: role, AuthMethod: "session", Category: model.AuditCategorySecurity,
+	serverID := c.Param("id")
+	if serverID == "" {
+		serverID = c.GetString("mcp_server_id")
+	}
+	fields := model.AuditFields{"server_id": serverID}
+	authMethod := "session"
+	if _, ok := c.Get("mcp_identity"); ok {
+		authMethod = "mcp_bff"
+	}
+	if host, ok := c.Get("mcp_bff"); ok {
+		fields["origin"] = host.(*mcpsvc.BFFIdentity).Origin
+	}
+	model.RecordAuditLog(c, model.AuditLog{UserId: userID, ActorRole: role, AuthMethod: authMethod, Category: model.AuditCategorySecurity,
 		Action: action, Success: success, Content: action,
 		Other: model.AuditOther{Op: &model.AuditOperation{Action: action, Params: fields}}})
 }

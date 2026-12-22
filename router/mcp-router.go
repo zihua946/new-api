@@ -62,6 +62,7 @@ func SetMCPRouter(engine *gin.Engine) {
 			}
 		}
 	})
+	session.POST("/oauth/launch", controller.MCPBFFLaunch)
 	session.GET("/marketplace", controller.MCPList)
 	session.GET("/connections", controller.MCPList)
 	session.DELETE("/subscriptions/:id", controller.MCPRemoveSubscription)
@@ -92,8 +93,17 @@ func SetMCPRouter(engine *gin.Engine) {
 	})
 	integrations.Use(controller.RequireMCPIntegration, managementLimit)
 	integrations.POST("/embed-ticket", controller.MCPIssueEmbedTicket)
+	integrations.GET("/marketplace", controller.MCPList)
 	integrations.GET("/connections", controller.MCPList)
 	integrations.GET("/connections/:id", controller.MCPIntegrationConnection)
+	if len(mcpsvc.BFFOrigins()) > 0 {
+		bff := integrations.Group("", controller.RequireMCPBFF)
+		bff.POST("/personal", controller.MCPWriteServer)
+		bff.POST("/personal/import", controller.MCPWriteServer)
+		bff.POST("/connections/:id/authorize", controller.MCPBFFConnect)
+		bff.PUT("/connections/:id", controller.MCPChangeConnection)
+		bff.DELETE("/connections/:id", controller.MCPChangeConnection)
+	}
 
 	// Deny preflights explicitly so unmatched OPTIONS cannot reach the relay's permissive CORS middleware.
 	denyPreflight := func(c *gin.Context) { c.AbortWithStatus(http.StatusForbidden) }

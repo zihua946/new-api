@@ -79,8 +79,9 @@ func (grant *OAuthGrant) state(now time.Time) oauthGrantState {
 }
 
 type oauthFlow struct {
-	Integration        *struct{} `json:",omitempty"` // Reject outstanding legacy consent callbacks.
-	Embed              string    `json:",omitempty"`
+	Integration        *struct{}    `json:",omitempty"` // Reject outstanding legacy consent callbacks.
+	Embed              string       `json:",omitempty"`
+	BFF                *BFFIdentity `json:",omitempty"`
 	ConnectionRevision string
 	ServerRevision     string
 	Authorization      model.AuthSessionIdentity
@@ -178,10 +179,33 @@ func StartDashboardConnection(ctx context.Context, serverID string, identity mod
 	if _, _, err := service.ValidateLoginSession(identity); err != nil {
 		return nil, err
 	}
+	pending, err := prepareConnection(ctx, serverID, identity.UserID, func() error {
+		return validateConnectionOwner(identity, proof)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if pending == nil {
+		return &ConnectResult{}, nil
+	}
+	return pending.startOAuth(identity, proof, nil)
+}
+
+// Discovery runs once, before deciding whether to open a browser tab. Only
+// the authenticated browser can turn a pending connection into an OAuth flow.
+type pendingAuthorization struct {
+	ServerID           string
+	ServerRevision     string
+	ConnectionRevision string
+	Meta               discovery
+	Client             OAuthClient
+}
+
+func prepareConnection(ctx context.Context, serverID string, userID int, validateOwner func() error) (*pendingAuthorization, error) {
 	if _, err := encryption(); err != nil {
 		return nil, err
 	}
-	server, membership, err := model.EnsureMCPConnection(identity.UserID, serverID)
+	server, membership, err := model.EnsureMCPConnection(userID, serverID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, fail(404, "MCP server is unavailable.")
 	}
@@ -195,10 +219,10 @@ func StartDashboardConnection(ctx context.Context, serverID string, identity mod
 	// service without a grant still needs discovery before it can be enabled.
 	auth := connectionAuthorization(server, membership)
 	if auth == "authorized" || auth == "not_required" && membership.Enabled {
-		if err = validateConnectionOwner(identity, proof); err != nil {
+		if err = validateOwner(); err != nil {
 			return nil, err
 		}
-		return &ConnectResult{}, enableApprovedConnection(membership)
+		return nil, enableApprovedConnection(membership)
 	}
 	// A rejected grant stays blocked until its owner explicitly removes it.
 	if membership.GrantCipher != "" {
@@ -239,7 +263,7 @@ func StartDashboardConnection(ctx context.Context, serverID string, identity mod
 			return nil, err
 		}
 	}
-	if err = validateConnectionOwner(identity, proof); err != nil {
+	if err = validateOwner(); err != nil {
 		return nil, err
 	}
 	// Registration can change the server revision. Keep the original
@@ -264,37 +288,42 @@ func StartDashboardConnection(ctx context.Context, serverID string, identity mod
 		return nil, err
 	}
 	if !oauthRequired {
-		return &ConnectResult{}, nil
+		return nil, nil
 	}
+	return &pendingAuthorization{ServerID: server.ID, ServerRevision: server.Revision, ConnectionRevision: revision, Meta: *meta, Client: *client}, nil
+}
+
+func (pending *pendingAuthorization) startOAuth(identity model.AuthSessionIdentity, proof string, bff *BFFIdentity) (*ConnectResult, error) {
+	meta := pending.Meta
 	verifier := oauth2.GenerateVerifier()
 	cookieBytes := make([]byte, 32)
-	if _, err = rand.Read(cookieBytes); err != nil {
+	if _, err := rand.Read(cookieBytes); err != nil {
 		return nil, err
 	}
 	cookie := base64.RawURLEncoding.EncodeToString(cookieBytes)
 	hash := sha256.Sum256([]byte(cookie))
 	flow := oauthFlow{
-		Embed: proof, ConnectionRevision: revision, ServerRevision: row.ServerRevision,
-		Authorization: identity, Client: *client, Verifier: verifier, CookieHash: base64.RawURLEncoding.EncodeToString(hash[:]),
+		Embed: proof, BFF: bff, ConnectionRevision: pending.ConnectionRevision, ServerRevision: pending.ServerRevision,
+		Authorization: identity, Client: pending.Client, Verifier: verifier, CookieHash: base64.RawURLEncoding.EncodeToString(hash[:]),
 		Meta: callbackMetadata{
 			tokenTarget: tokenTarget{Token: meta.Token, Resource: meta.Resource},
 			Issuer:      meta.Issuer, ResponseIssuer: meta.ResponseIssuer,
 		},
 	}
-	payload, err := seal(flow, "flow:"+server.ID)
+	payload, err := seal(flow, "flow:"+pending.ServerID)
 	if err != nil {
 		return nil, err
 	}
-	state, _, err := model.CreateAuthFlow(model.AuthFlowCreate{Purpose: flowPurpose, Provider: server.ID,
+	state, _, err := model.CreateAuthFlow(model.AuthFlowCreate{Purpose: flowPurpose, Provider: pending.ServerID,
 		UserId: identity.UserID, SessionId: identity.SessionID, Payload: payload, ExpiresAt: time.Now().Add(10 * time.Minute)})
 	if err != nil {
 		return nil, err
 	}
-	callback, err := CallbackURL(server.ID)
+	callback, err := CallbackURL(pending.ServerID)
 	if err != nil {
 		return nil, err
 	}
-	return &ConnectResult{URL: authorizeURL(meta, client, state, oauth2.S256ChallengeFromVerifier(verifier), callback), State: state, Cookie: cookie}, nil
+	return &ConnectResult{URL: authorizeURL(&meta, &pending.Client, state, oauth2.S256ChallengeFromVerifier(verifier), callback), State: state, Cookie: cookie}, nil
 }
 
 // Completion carries a verified return destination only after the browser
@@ -333,7 +362,12 @@ func CompleteConnection(ctx context.Context, serverID, state, cookie, code, issu
 	if flow.Integration != nil || stored.UserId != flow.Authorization.UserID {
 		return result, model.ErrAuthFlowInvalid
 	}
-	result.Popup = flow.Embed != ""
+	result.Popup = flow.Embed != "" || flow.BFF != nil
+	if flow.BFF != nil {
+		if err = flow.BFF.validate(flow.Authorization.UserID); err != nil {
+			return result, err
+		}
+	}
 	if flow.Embed != "" {
 		if err = CheckEmbed(flow.Embed, flow.Authorization); err != nil {
 			return result, err
@@ -369,6 +403,11 @@ func CompleteConnection(ctx context.Context, serverID, state, cookie, code, issu
 	}
 	if err = validateConnectionOwner(flow.Authorization, flow.Embed); err != nil {
 		return result, err
+	}
+	if flow.BFF != nil {
+		if err = flow.BFF.validate(flow.Authorization.UserID); err != nil {
+			return result, err
+		}
 	}
 	encrypted, err := seal(grant, "grant:"+current.ID)
 	if err != nil {

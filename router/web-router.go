@@ -64,7 +64,7 @@ func SetWebRouter(router *gin.Engine, assets WebAssets, pluginDispatcher gin.Han
 					c.Data(http.StatusOK, "text/html; charset=utf-8", []byte("<!doctype html>"))
 					return
 				}
-				if path == "/mcp-marketplace" && origins != "" && len(query["embed"]) == 1 && query.Get("embed") == "true" && !query.Has("popup") {
+				if path == "/mcp-marketplace" && origins != "" && len(query["embed"]) == 1 && query.Get("embed") == "true" && !query.Has("popup") && !query.Has("authorize") {
 					policy = "frame-ancestors " + origins
 				}
 				c.Header("Content-Security-Policy", policy)

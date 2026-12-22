@@ -49,6 +49,7 @@ func GetStatus(c *gin.Context) {
 	legalSetting := system_setting.GetLegalSettings()
 
 	data := gin.H{
+		"mcp_bff_origins":             mcpsvc.BFFOrigins(),
 		"mcp_embed_origins":           mcpsvc.EmbedOrigins(),
 		"mcp_enabled":                 mcpsvc.Enabled(),
 		"version":                     common.Version,
